@@ -9,6 +9,7 @@ export async function setupBotUi(bot: Bot): Promise<void> {
 	const webappUrl = env.WEBAPP_URL;
 
 	await bot.api.setMyCommands([
+		{ command: 'ajutor', description: 'Cum se folosește botul' },
 		{ command: 'app', description: 'Deschide aplicația de sarcini' },
 		{ command: 'sarcina_noua', description: 'Adaugă o sarcină nouă' },
 		{ command: 'sarcini', description: 'Arată lista de sarcini' },

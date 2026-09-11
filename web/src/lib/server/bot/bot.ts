@@ -54,9 +54,26 @@ export function createBot(
 
 	bot.command('start', (ctx) =>
 		ctx.reply(
-			'Salut! Sunt ATBot, botul de sarcini.\n\nComenzi: /sarcina_noua, /sarcini, /sarcina, /accept_sarcina, /sarcina_gata'
+			'Salut! Sunt ATBot, botul de sarcini.\n\nComenzi: /sarcina_noua, /sarcini, /sarcina, /accept_sarcina, /sarcina_gata\n\nScrie /ajutor pentru instrucțiuni.'
 		)
 	);
+
+	bot.command('ajutor', (ctx) => {
+		const appLine = webappUrl ? '📱 /app — deschide aplicația de sarcini (Mini App)\n\n' : '';
+		ctx.reply(
+			'🤖 ATBot — gestionarea sarcinilor\n\n' +
+				'Cum începi:\n' +
+				'1. Creează o sarcină: /sarcina_noua «titlu»\n' +
+				'2. Vezi lista: /sarcini\n' +
+				'3. Ia o sarcină în lucru: /accept_sarcina «id»\n' +
+				'4. Când ai terminat: /sarcina_gata «id»\n' +
+				'   Primești puncte pentru fiecare sarcină terminată!\n\n' +
+				'Detalii despre o sarcină: /sarcina «id»\n' +
+				'Scurtătură: scrie /sarcina_5 pentru sarcina #5\n\n' +
+				appLine +
+				'Descrierea fiecărei comenzi o găsești în meniul de comenzi al botului.'
+		);
+	});
 
 	bot.command('app', (ctx) => {
 		if (!webappUrl) {
