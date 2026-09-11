@@ -1,0 +1,25 @@
+import type { Bot } from 'grammy';
+import { env } from '$env/dynamic/private';
+
+/**
+ * Configures the Mini App menu button + bot command list.
+ * Only touches Telegram when WEBAPP_URL is configured.
+ */
+export async function setupBotUi(bot: Bot): Promise<void> {
+	const webappUrl = env.WEBAPP_URL;
+
+	await bot.api.setMyCommands([
+		{ command: 'app', description: 'Deschide aplicația de sarcini' },
+		{ command: 'sarcina_noua', description: 'Adaugă o sarcină nouă' },
+		{ command: 'sarcini', description: 'Arată lista de sarcini' },
+		{ command: 'sarcina', description: 'Detalii despre o sarcină' },
+		{ command: 'accept_sarcina', description: 'Ia o sarcină în lucru' },
+		{ command: 'sarcina_gata', description: 'Marchează sarcina ca terminată' }
+	]);
+
+	if (webappUrl) {
+		await bot.api.setChatMenuButton({
+			menu_button: { type: 'web_app', text: 'Sarcini', web_app: { url: webappUrl } }
+		});
+	}
+}

@@ -1,32 +1,73 @@
-export type Status = 'idle' | 'working' | 'canceled' | 'finished';
-
-export const STATUS_LABELS: Record<Status, string> = {
-	idle: 'În așteptare',
-	working: 'În lucru',
-	canceled: 'Anulat',
-	finished: 'Terminat'
-};
-
-export interface Task {
-	id: number;
-	title: string;
-	status: Status;
-	points: number;
-	assignee_id: number | null;
-	deadline: string | null;
-	started_at: string | null;
-	finished_at: string | null;
-	created_at: string;
-}
+import { getInitData } from '$lib/telegram';
+import {
+	STATUS_LABELS,
+	type Note,
+	type Task,
+	type TaskStatus,
+	type TaskWithNotes
+} from '$lib/types';
 
 /**
- * Base URL of the bot's REST API (to be served by the bot backend).
- * Configure via `.env` in web/: VITE_API_URL="http://localhost:8080"
+ * Base URL of the REST API. In dev the Vite proxy forwards `/api` to the
+ * same SvelteKit server, so an empty base works everywhere.
  */
-export const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8080';
+export const API_URL = import.meta.env.VITE_API_URL ?? '';
 
-export async function listTasks(): Promise<Task[]> {
-	const res = await fetch(`${API_URL}/tasks`);
-	if (!res.ok) throw new Error(`API error: ${res.status}`);
-	return res.json();
+export class ApiError extends Error {
+	constructor(
+		public status: number,
+		public code: string,
+		message: string
+	) {
+		super(message);
+	}
 }
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+	const headers = new Headers(init.headers);
+	headers.set('content-type', 'application/json');
+
+	const initData = getInitData();
+	if (initData) {
+		headers.set('authorization', `tma ${initData}`);
+	} else if (import.meta.env.DEV) {
+		headers.set('x-dev-user-id', '1');
+	}
+
+	const res = await fetch(`${API_URL}${path}`, { ...init, headers });
+	const body = (await res.json().catch(() => null)) as
+		{ error?: string; message?: string } | T | null;
+
+	if (!res.ok) {
+		const err = body as { error?: string; message?: string } | null;
+		throw new ApiError(res.status, err?.error ?? 'unknown', err?.message ?? res.statusText);
+	}
+	return body as T;
+}
+
+export const api = {
+	listTasks: () => request<Task[]>('/api/tasks'),
+
+	getTask: (id: number) => request<TaskWithNotes>(`/api/tasks/${id}`),
+
+	createTask: (title: string, points = 1) =>
+		request<Task>('/api/tasks', {
+			method: 'POST',
+			body: JSON.stringify({ title, points })
+		}),
+
+	acceptTask: (id: number) => request<Task>(`/api/tasks/${id}/accept`, { method: 'POST' }),
+
+	finishTask: (id: number) => request<Task>(`/api/tasks/${id}/finish`, { method: 'POST' }),
+
+	addNote: (id: number, text: string) =>
+		request<Note>(`/api/tasks/${id}/notes`, {
+			method: 'POST',
+			body: JSON.stringify({ text })
+		}),
+
+	getPoints: () => request<{ points: number }>('/api/me/points')
+};
+
+export { STATUS_LABELS };
+export type { Task, TaskStatus, TaskWithNotes, Note };

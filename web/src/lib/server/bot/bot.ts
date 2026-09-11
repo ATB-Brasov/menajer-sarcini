@@ -1,0 +1,158 @@
+import { Bot, type Context } from 'grammy';
+import type { TaskWithNotes } from '$lib/types';
+import type { TaskService } from '$lib/server/core/services';
+import { ServiceError } from '$lib/server/core/services';
+
+function esc(text: string): string {
+	return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function formatTask(task: TaskWithNotes): string {
+	const notesText = task.notes.length
+		? `\nComentarii:\n\n${task.notes.map((n) => `  • ${esc(n.text)}`).join('\n')}`
+		: '';
+	return `Sarcina #${task.id}:
+
+${esc(task.title)}
+
+statut: ${task.status}
+responsabil: ${task.assigneeId ?? '—'}
+
+puncte: ${task.points}
+termen: ${task.deadline ?? '—'}
+
+data început: ${task.startedAt ?? '—'}
+data sfîrșit: ${task.finishedAt ?? '—'}${notesText}`;
+}
+
+const USAGE_ID = `utilizare: /sarcina «id_sarcină»
+
+eroare: parametrul «id_sarcină» lipsește`;
+
+async function replyTask(ctx: Context, service: TaskService, id: number): Promise<void> {
+	const task = await service.getTask(id);
+	if (!task) {
+		await ctx.reply(`eroare: nu am găsit sarcina cu id-ul ${id}`);
+		return;
+	}
+	await ctx.reply(formatTask(task), { parse_mode: 'HTML' });
+}
+
+function parseId(args?: string): number | null {
+	if (!args) return null;
+	const id = Number(args.trim());
+	return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+export function createBot(token: string, service: TaskService, webappUrl?: string): Bot {
+	const bot = new Bot(token);
+
+	bot.command('start', (ctx) =>
+		ctx.reply(
+			'Salut! Sunt ATBot, botul de sarcini.\n\nComenzi: /sarcina_noua, /sarcini, /sarcina, /accept_sarcina, /sarcina_gata'
+		)
+	);
+
+	bot.command('app', (ctx) => {
+		if (!webappUrl) {
+			ctx.reply('Mini App-ul nu este configurat (lipsește WEBAPP_URL pe server).');
+			return;
+		}
+		if (ctx.chat?.type === 'private') {
+			// web_app buttons are only allowed in private chats
+			ctx.reply('Deschide lista de sarcini:', {
+				reply_markup: {
+					inline_keyboard: [[{ text: '📱 Sarcini', web_app: { url: webappUrl } }]]
+				}
+			});
+		} else {
+			ctx.reply(
+				`Deschide lista de sarcini: <a href="${webappUrl}">📱 Sarcini</a>\n\n(sau scrie-mi în privat pentru butonul Mini App)`,
+				{ parse_mode: 'HTML', link_preview_options: { is_disabled: true } }
+			);
+		}
+	});
+
+	bot.command('sarcina_noua', async (ctx) => {
+		const title = ctx.match?.trim();
+		if (!title) {
+			await ctx.reply('utilizare: /sarcina_noua «titlu»\n\neroare: lipsește parametrul «titlu»');
+			return;
+		}
+		const task = await service.createTask(title);
+		await ctx.reply(`Am adăugat sarcină cu titlul: «${esc(task.title)}» (#${task.id})`, {
+			parse_mode: 'HTML'
+		});
+	});
+
+	bot.command('sarcini', async (ctx) => {
+		const tasks = await service.listTasks();
+		if (tasks.length === 0) {
+			await ctx.reply('Nu există sarcini. Adaugă una cu /sarcina_noua «titlu»');
+			return;
+		}
+		const lines = tasks.map((t) => `/sarcina_${t.id}: ${esc(t.title)}`).join('\n');
+		await ctx.reply(`Lista de sarcini:\n\n${lines}`, { parse_mode: 'HTML' });
+	});
+
+	bot.command('sarcina', async (ctx) => {
+		const id = parseId(ctx.match);
+		if (id === null) {
+			await ctx.reply(
+				ctx.match ? USAGE_ID : USAGE_ID.replace('lipsește', 'trebuie să fie de tip numeric')
+			);
+			return;
+		}
+		await replyTask(ctx, service, id);
+	});
+
+	bot.command('accept_sarcina', async (ctx) => {
+		if (!ctx.from) return;
+		const id = parseId(ctx.match);
+		if (id === null) {
+			await ctx.reply(USAGE_ID);
+			return;
+		}
+		try {
+			const task = await service.acceptTask(id, ctx.from.id);
+			await ctx.reply(formatTask({ ...task, notes: [] }), { parse_mode: 'HTML' });
+		} catch (e) {
+			if (e instanceof ServiceError) {
+				await ctx.reply(`eroare: ${e.message}`);
+				return;
+			}
+			throw e;
+		}
+	});
+
+	bot.command('sarcina_gata', async (ctx) => {
+		if (!ctx.from) return;
+		const id = parseId(ctx.match);
+		if (id === null) {
+			await ctx.reply(USAGE_ID);
+			return;
+		}
+		try {
+			const task = await service.finishTask(id, ctx.from.id);
+			const points = await service.getPoints(ctx.from.id);
+			await ctx.reply(`Bravo! Sarcina #${task.id} e terminată.\nAi acum ${points} puncte.`);
+		} catch (e) {
+			if (e instanceof ServiceError) {
+				await ctx.reply(`eroare: ${e.message}`);
+				return;
+			}
+			throw e;
+		}
+	});
+
+	bot.command(['sarcina_modifica', 'mod'], (ctx) =>
+		ctx.reply(`Comanda /mod este în dezvoltare. Parametri: «${ctx.match ?? ''}»`)
+	);
+
+	// /sarcina_<id> shortcut messages
+	bot.hears(/^\/sarcina_(\d+)(@\S+)?$/, async (ctx) => {
+		await replyTask(ctx, service, Number(ctx.match[1]));
+	});
+
+	return bot;
+}

@@ -1,0 +1,8 @@
+drizzle/
+pnpm-lock.yaml
+package-lock.json
+yarn.lock
+pnpm-workspace.yaml
+build/
+.svelte-kit/
+node_modules/

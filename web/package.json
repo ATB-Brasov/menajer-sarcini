@@ -9,15 +9,38 @@
 		"preview": "vite preview",
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch"
+		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+		"lint": "prettier --check . && eslint .",
+		"format": "prettier --write .",
+		"test": "vitest run",
+		"test:watch": "vitest"
 	},
 	"devDependencies": {
-		"@sveltejs/adapter-auto": "^7.0.1",
+		"@sveltejs/adapter-node": "^5.5.7",
 		"@sveltejs/kit": "^2.63.0",
 		"@sveltejs/vite-plugin-svelte": "^7.1.2",
+		"@vitest/coverage-v8": "^5.0.0",
+		"drizzle-kit": "^0.31.10",
+		"eslint": "^10.10.0",
+		"eslint-config-prettier": "^10.1.8",
+		"eslint-plugin-svelte": "^3.23.0",
+		"globals": "^17.12.0",
+		"prettier": "^3.9.6",
+		"prettier-plugin-svelte": "^4.1.1",
 		"svelte": "^5.56.1",
 		"svelte-check": "^4.6.0",
+		"svelte-eslint-parser": "^1.8.1",
 		"typescript": "^6.0.3",
-		"vite": "^8.0.16"
+		"typescript-eslint": "^8.70.0",
+		"vite": "^8.0.16",
+		"vitest": "^5.0.0"
+	},
+	"dependencies": {
+		"@libsql/client": "^0.18.0",
+		"@telegram-apps/init-data-node": "^2.0.10",
+		"dotenv": "^17.4.2",
+		"drizzle-orm": "^0.45.2",
+		"grammy": "^1.46.0",
+		"zod": "^4.6.1"
 	}
 }

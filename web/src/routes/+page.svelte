@@ -1,19 +1,40 @@
 <script lang="ts">
-	import { listTasks, STATUS_LABELS, type Task } from '$lib/api';
+	import { resolve } from '$app/paths';
+	import { api, STATUS_LABELS, type Task } from '$lib/api';
+	import { initTelegram } from '$lib/telegram';
+
+	initTelegram();
 
 	let tasks = $state<Task[]>([]);
+	let points = $state(0);
 	let error = $state<string | null>(null);
 	let loading = $state(true);
+	let newTitle = $state('');
+	let creating = $state(false);
 
 	async function load() {
 		loading = true;
 		error = null;
 		try {
-			tasks = await listTasks();
+			[tasks, points] = await Promise.all([api.listTasks(), api.getPoints().then((r) => r.points)]);
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);
 		} finally {
 			loading = false;
+		}
+	}
+
+	async function create() {
+		if (!newTitle.trim() || creating) return;
+		creating = true;
+		try {
+			await api.createTask(newTitle.trim());
+			newTitle = '';
+			await load();
+		} catch (e) {
+			error = e instanceof Error ? e.message : String(e);
+		} finally {
+			creating = false;
 		}
 	}
 
@@ -22,37 +43,70 @@
 
 <h1>ATBot — Sarcini</h1>
 
+<p class="points">Punctele tale: <strong>{points}</strong></p>
+
+<form
+	onsubmit={(e) => {
+		e.preventDefault();
+		create();
+	}}
+>
+	<input type="text" placeholder="Sarcină nouă…" bind:value={newTitle} maxlength={200} />
+	<button type="submit" disabled={creating || !newTitle.trim()}>Adaugă</button>
+</form>
+
 {#if loading}
-	<p>Se încarcă…</p>
+	<p class="muted">Se încarcă…</p>
 {:else if error}
-	<p class="error">
-		Nu m-am putut conecta la API: {error}
-		<br />
-		Asigură-te că botul rulează și expune API-ul REST.
-	</p>
+	<p class="error">{error}</p>
 {:else if tasks.length === 0}
-	<p>Nu există sarcini.</p>
+	<p class="muted">Nu există sarcini.</p>
 {:else}
 	<ul>
 		{#each tasks as task (task.id)}
 			<li>
-				<strong>#{task.id} {task.title}</strong>
-				— {STATUS_LABELS[task.status]} · {task.points} puncte
+				<a href={resolve(`/tasks/${task.id}`)}>
+					<strong>#{task.id} {task.title}</strong>
+				</a>
+				<span class="badge {task.status}">{STATUS_LABELS[task.status]}</span>
+				<span class="pts muted">{task.points} pts</span>
 			</li>
 		{/each}
 	</ul>
 {/if}
 
 <style>
-	.error {
-		color: crimson;
+	h1 {
+		font-size: 1.3rem;
+	}
+	.points {
+		color: var(--tg-hint);
+	}
+	form {
+		display: flex;
+		gap: 0.5rem;
+		margin-bottom: 1rem;
+	}
+	input {
+		flex: 1;
 	}
 	ul {
 		list-style: none;
 		padding: 0;
 	}
 	li {
-		padding: 0.5rem 0;
-		border-bottom: 1px solid #eee;
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		padding: 0.6rem 0;
+		border-bottom: 1px solid var(--tg-separator);
+	}
+	li a {
+		flex: 1;
+		color: inherit;
+		text-decoration: none;
+	}
+	.pts {
+		font-size: 0.85rem;
 	}
 </style>
