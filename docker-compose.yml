@@ -1,0 +1,14 @@
+services:
+  atbot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: file:/app/data/atbot.db
+    volumes:
+      - atbot-data:/app/data
+    ports:
+      - '3000:3000'
+
+volumes:
+  atbot-data:
