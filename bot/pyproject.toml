@@ -1,0 +1,36 @@
+[project]
+name = "atbot"
+version = "0.1.0"
+description = "Telegram bot for managing volunteer tasks"
+readme = "../README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "aiogram>=3",
+    "libsql>=0.1",
+    "python-dotenv>=1",
+]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.14",
+    "ty>=0.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.9,<1"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "atbot"
+module-root = "src"
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ty.src]
+include = ["src"]
