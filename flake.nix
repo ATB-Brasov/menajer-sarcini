@@ -21,22 +21,13 @@
         pkgs: {
           default = pkgs.mkShell {
             packages = with pkgs; [
-              # Python (deps managed by uv, including the runtime interpreter)
-              uv
-
-              # Linters / LSP
-              ruff
-              ty
-
-              # Web UI
               nodejs
               pnpm
-
               git
             ];
 
             shellHook = ''
-              echo "ATBot dev shell — uv $(uv --version | cut -d' ' -f2), node $(node --version), pnpm $(pnpm --version)"
+              echo "ATBot dev shell — node $(node --version), pnpm $(pnpm --version)"
             '';
           };
         }

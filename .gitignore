@@ -1,13 +1,8 @@
-# Python-generated files
-__pycache__/
-*.py[oc]
+# Node
+node_modules/
+.svelte-kit/
+.vite/
 build/
-dist/
-wheels/
-*.egg-info
-
-# Virtual environments
-.venv
 
 # Environment / secrets
 .env
@@ -20,11 +15,6 @@ data/
 *.db-journal
 *.db-wal
 *.db-shm
-
-# Node
-node_modules/
-.svelte-kit/
-.vite/
 
 # Nix / direnv
 .direnv/
