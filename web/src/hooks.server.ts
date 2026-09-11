@@ -21,7 +21,12 @@ export async function init(): Promise<void> {
 
 	if (looksReal && !started) {
 		started = true; // guard against dev-HMR double start
-		const bot = createBot(token, new TaskService(createDb()), env.WEBAPP_URL);
+		const bot = createBot(
+			token,
+			new TaskService(createDb()),
+			env.WEBAPP_URL,
+			env.MINIAPP_SHORT_NAME
+		);
 		await setupBotUi(bot);
 		// Long polling — webhook mode is a documented future option.
 		void bot.start({

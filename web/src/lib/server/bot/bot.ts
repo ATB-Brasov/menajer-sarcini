@@ -44,7 +44,12 @@ function parseId(args?: string): number | null {
 	return Number.isInteger(id) && id > 0 ? id : null;
 }
 
-export function createBot(token: string, service: TaskService, webappUrl?: string): Bot {
+export function createBot(
+	token: string,
+	service: TaskService,
+	webappUrl?: string,
+	miniappShortName?: string
+): Bot {
 	const bot = new Bot(token);
 
 	bot.command('start', (ctx) =>
@@ -65,9 +70,27 @@ export function createBot(token: string, service: TaskService, webappUrl?: strin
 					inline_keyboard: [[{ text: '📱 Sarcini', web_app: { url: webappUrl } }]]
 				}
 			});
+			return;
+		}
+
+		// In groups, inline web_app buttons are rejected by Telegram.
+		// A direct link (t.me/<bot>/<short_name>) opens the Mini App with
+		// full auth context; the raw URL only opens it in a browser.
+		const username = bot.botInfo?.username;
+		const directLink =
+			username && miniappShortName ? `https://t.me/${username}/${miniappShortName}` : null;
+
+		if (directLink) {
+			ctx.reply('Deschide lista de sarcini:', {
+				reply_markup: {
+					inline_keyboard: [[{ text: '📱 Sarcini', url: directLink }]]
+				}
+			});
 		} else {
 			ctx.reply(
-				`Deschide lista de sarcini: <a href="${webappUrl}">📱 Sarcini</a>\n\n(sau scrie-mi în privat pentru butonul Mini App)`,
+				`Deschide lista de sarcini: <a href="${webappUrl}">📱 Sarcini</a>\n\n` +
+					'(dar fără autentificare — pentru Mini App complet, scrie-mi în privat, ' +
+					'sau configurează MINIAPP_SHORT_NAME pe server)',
 				{ parse_mode: 'HTML', link_preview_options: { is_disabled: true } }
 			);
 		}

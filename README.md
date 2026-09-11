@@ -76,6 +76,16 @@ Telegram requires Mini Apps to be served over public HTTPS. Set `WEBAPP_URL` in
 `.env` (e.g. via a reverse proxy such as Caddy on your VPS, or a cloudflared
 tunnel while testing) — the bot then registers a menu button pointing at the app.
 
+For **groups**, inline `web_app` buttons and menu buttons are rejected by
+Telegram — Mini Apps are launched from a group via a *direct link* instead:
+
+1. In @BotFather: Bot Settings → Configure Mini App → set a **short name**
+   (e.g. `atbot`) and enable launching **in groups**
+2. Set `MINIAPP_SHORT_NAME=atbot` in `.env`
+3. `/app` in a group then posts a `t.me/<bot>/atbot` button that opens the Mini
+   App with full authentication (the raw HTTPS link fallback opens it in a
+   browser without `initData`)
+
 ### Webhook mode (future option)
 
 The bot currently uses long polling (no inbound access needed). For webhooks,
