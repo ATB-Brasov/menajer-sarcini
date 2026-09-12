@@ -32,6 +32,7 @@ function toTask(row: typeof tasks.$inferSelect): Task {
 	return {
 		id: row.id,
 		title: row.title,
+		description: row.description,
 		status: row.status,
 		points: row.points,
 		assigneeId: row.assigneeId,
@@ -165,13 +166,38 @@ export class TaskService {
 
 	// --- tasks ---
 
-	async createTask(title: string, points = 1, actorId?: number): Promise<Task> {
+	async createTask(
+		title: string,
+		points = 1,
+		actorId?: number,
+		description?: string | null
+	): Promise<Task> {
 		if (actorId !== undefined) {
 			const actor = await this.getVolunteer(actorId);
 			if (!actor || !isAdminRole(actor.role))
 				throw new ServiceError('forbidden', 'Doar administratorii pot crea sarcini');
 		}
-		const [row] = await this.db.insert(tasks).values({ title, points }).returning();
+		const [row] = await this.db.insert(tasks).values({ title, points, description }).returning();
+		return toTask(row);
+	}
+
+	/** Admin-only edits of task fields (title, description, points, deadline). */
+	async updateTask(
+		id: number,
+		actorId: number,
+		patch: {
+			title?: string;
+			description?: string | null;
+			points?: number;
+			deadline?: string | null;
+		}
+	): Promise<Task> {
+		const actor = await this.getVolunteer(actorId);
+		if (!actor || !isAdminRole(actor.role))
+			throw new ServiceError('forbidden', 'Doar administratorii pot modifica sarcini');
+
+		const [row] = await this.db.update(tasks).set(patch).where(eq(tasks.id, id)).returning();
+		if (!row) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
 		return toTask(row);
 	}
 

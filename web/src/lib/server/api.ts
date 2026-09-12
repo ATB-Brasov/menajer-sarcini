@@ -7,6 +7,7 @@ import type { Volunteer } from '$lib/types';
 
 const createSchema = z.object({
 	title: z.string().trim().min(1).max(200),
+	description: z.string().trim().max(4000).optional(),
 	points: z.number().int().min(1).max(1000).optional()
 });
 
@@ -19,7 +20,11 @@ const roleSchema = z.object({
 });
 
 const statusSchema = z.object({
-	status: z.enum(['idle', 'working', 'canceled', 'finished'])
+	status: z.enum(['idle', 'working', 'canceled', 'finished']).optional(),
+	title: z.string().trim().min(1).max(200).optional(),
+	description: z.string().trim().max(4000).nullable().optional(),
+	points: z.number().int().min(1).max(1000).optional(),
+	deadline: z.string().datetime({ offset: true }).nullable().optional()
 });
 
 export function getService(): TaskService {

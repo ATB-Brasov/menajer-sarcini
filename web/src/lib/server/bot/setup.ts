@@ -16,7 +16,10 @@ export async function setupBotUi(bot: Bot): Promise<void> {
 		{ command: 'accept_sarcina', description: 'Ia o sarcină în lucru' },
 		{ command: 'sarcina_gata', description: 'Marchează sarcina ca terminată' },
 		{ command: 'voluntari', description: 'Lista voluntarilor și punctele lor' },
-		{ command: 'sarcina_noua', description: 'Adaugă o sarcină nouă (admin)' },
+		{
+			command: 'sarcina_noua',
+			description: 'Adaugă o sarcină (admin; răspunde la un mesaj pt. descriere)'
+		},
 		{ command: 'promoveaza', description: 'Fă voluntarul administrator (admin)' },
 		{ command: 'degradeaza', description: 'Retrogradează un administrator (admin)' }
 	]);

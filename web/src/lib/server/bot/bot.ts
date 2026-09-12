@@ -1,4 +1,4 @@
-import { Bot, type Context } from 'grammy';
+import { Bot, InlineKeyboard, type Context } from 'grammy';
 import type { TaskWithNotes, Volunteer, VolunteerRole } from '$lib/types';
 import { ROLE_LABELS, volunteerName } from '$lib/types';
 import type { TaskService } from '$lib/server/core/services';
@@ -9,13 +9,14 @@ function esc(text: string): string {
 }
 
 function formatTask(task: TaskWithNotes): string {
+	const description = task.description ? `\n${esc(task.description)}\n` : '';
 	const notesText = task.notes.length
 		? `\nComentarii:\n\n${task.notes.map((n) => `  • ${esc(n.text)}`).join('\n')}`
 		: '';
 	return `Sarcina #${task.id}:
 
 ${esc(task.title)}
-
+${description}
 statut: ${task.status}
 responsabil: ${task.assigneeId ?? '—'}
 
@@ -39,6 +40,15 @@ function parseId(args?: string): number | null {
 	if (!args) return null;
 	const id = Number(args.trim());
 	return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+/** Short task title from a message: first line, ~50 chars, word boundary. */
+function deriveTitle(text: string): string {
+	const clean = text.replace(/\s+/g, ' ').trim();
+	if (clean.length <= 50) return clean;
+	const cut = clean.slice(0, 50);
+	const space = cut.lastIndexOf(' ');
+	return `${space > 20 ? cut.slice(0, space) : cut}…`;
 }
 
 function formatVolunteer(v: Volunteer): string {
@@ -91,7 +101,8 @@ export function createBot(
 				'Lista voluntarilor: /voluntari\n\n' +
 				appLine +
 				'Descrierea fiecărei comenzi o găsești în meniul de comenzi al botului.\n' +
-				'Doar pentru administratori: /sarcina_noua «titlu», /promoveaza «id», /degradeaza «id»'
+				'Doar pentru administratori: /sarcina_noua «titlu» (sau răspunde la un ' +
+				'mesaj cu /sarcina_noua ca să devină descrierea sarcinii), /promoveaza «id», /degradeaza «id»'
 		);
 	});
 
@@ -133,18 +144,58 @@ export function createBot(
 		}
 	});
 
+	/** Inline button that opens the task in the Mini App for editing. */
+	const editButton = (taskId: number, isPrivate: boolean): InlineKeyboard | null => {
+		if (!webappUrl) return null;
+		const kb = new InlineKeyboard();
+		if (bot.botInfo?.username && miniappShortName) {
+			// works in any chat: direct link carries auth + start param
+			kb.url(
+				'✏️ Editează sarcina',
+				`https://t.me/${bot.botInfo.username}/${miniappShortName}?startapp=task-${taskId}`
+			);
+		} else if (isPrivate) {
+			// web_app buttons only work in private chats
+			kb.webApp('✏️ Editează sarcina', `${webappUrl}/tasks/${taskId}`);
+		} else {
+			return null;
+		}
+		return kb;
+	};
+
 	bot.command('sarcina_noua', async (ctx) => {
 		if (!ctx.from) return;
-		const title = ctx.match?.trim();
+
+		// Replying to a message uses it as the task description and
+		// derives a short title from its first ~50 characters.
+		const replied = ctx.msg?.reply_to_message;
+		const repliedText = replied?.text ?? replied?.caption;
+		let title = ctx.match?.trim();
+		let description: string | null = null;
+		if (repliedText) {
+			description = repliedText.trim();
+			if (!title) title = deriveTitle(repliedText);
+		}
 		if (!title) {
-			await ctx.reply('utilizare: /sarcina_noua «titlu»\n\neroare: lipsește parametrul «titlu»');
+			await ctx.reply(
+				'utilizare: /sarcina_noua «titlu»\n' +
+					'sau răspunde la un mesaj cu /sarcina_noua\n\n' +
+					'eroare: lipsește parametrul «titlu»'
+			);
 			return;
 		}
+
 		try {
-			const task = await service.createTask(title, 1, ctx.from.id);
-			await ctx.reply(`Am adăugat sarcină cu titlul: «${esc(task.title)}» (#${task.id})`, {
-				parse_mode: 'HTML'
-			});
+			const task = await service.createTask(title, 1, ctx.from.id, description);
+			const keyboard = editButton(task.id, ctx.chat?.type === 'private');
+			await ctx.reply(
+				`Am adăugat sarcină cu titlul: «${esc(task.title)}» (#${task.id})` +
+					(description ? '\n\nDescrierea e mesajul la care ai răspuns.' : ''),
+				{
+					parse_mode: 'HTML',
+					...(keyboard ? { reply_markup: keyboard } : {})
+				}
+			);
 		} catch (e) {
 			if (e instanceof ServiceError) {
 				await ctx.reply(`eroare: ${e.message}`);

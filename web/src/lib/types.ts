@@ -39,6 +39,7 @@ export function isAdmin(role: VolunteerRole): boolean {
 export interface Task {
 	id: number;
 	title: string;
+	description: string | null;
 	status: TaskStatus;
 	points: number;
 	assigneeId: number | null;

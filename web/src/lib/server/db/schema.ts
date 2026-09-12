@@ -22,6 +22,7 @@ export const tasks = sqliteTable(
 	{
 		id: integer('id').primaryKey({ autoIncrement: true }),
 		title: text('title').notNull(),
+		description: text('description'),
 		status: text('status', { enum: ['idle', 'working', 'canceled', 'finished'] })
 			.notNull()
 			.default('idle'),

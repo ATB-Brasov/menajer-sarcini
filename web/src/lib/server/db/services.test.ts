@@ -209,4 +209,35 @@ describe('volunteers & roles', () => {
 		const canceled = await service.setStatus(task.id, 'canceled', 1);
 		expect(canceled.status).toBe('canceled');
 	});
+
+	it('creates tasks with a description', async () => {
+		await service.bootstrapOwner(1);
+		const task = await service.createTask('Titlu', 1, 1, 'Descriere lungă');
+		expect(task.description).toBe('Descriere lungă');
+		const fetched = await service.getTask(task.id);
+		expect(fetched?.description).toBe('Descriere lungă');
+	});
+
+	it('admins edit tasks, volunteers do not', async () => {
+		await service.bootstrapOwner(1);
+		await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
+		const task = await service.createTask('vechi', 1, 1, 'desc veche');
+
+		const updated = await service.updateTask(task.id, 1, {
+			title: 'nou',
+			description: 'desc nouă',
+			points: 5
+		});
+		expect(updated.title).toBe('nou');
+		expect(updated.description).toBe('desc nouă');
+		expect(updated.points).toBe(5);
+
+		await expect(service.updateTask(task.id, 42, { title: 'hack' })).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+
+		await expect(service.updateTask(999, 1, { title: 'x' })).rejects.toMatchObject({
+			code: 'task_not_found'
+		} satisfies Partial<ServiceError>);
+	});
 });

@@ -1,9 +1,14 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import { goto } from '$app/navigation';
 	import { api, STATUS_LABELS, isAdmin, type Task, type Volunteer } from '$lib/api';
-	import { initTelegram } from '$lib/telegram';
+	import { initTelegram, getStartParam } from '$lib/telegram';
 
 	initTelegram();
+
+	// Deep link from a group edit button: t.me/<bot>/<app>?startapp=task-<id>
+	const startMatch = getStartParam()?.match(/^task-(\d+)$/);
+	if (startMatch) void goto(resolve(`/tasks/${startMatch[1]}`));
 
 	let tasks = $state<Task[]>([]);
 	let points = $state(0);

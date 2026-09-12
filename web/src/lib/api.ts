@@ -55,10 +55,24 @@ export const api = {
 
 	getTask: (id: number) => request<TaskWithNotes>(`/api/tasks/${id}`),
 
-	createTask: (title: string, points = 1) =>
+	createTask: (title: string, points = 1, description?: string) =>
 		request<Task>('/api/tasks', {
 			method: 'POST',
-			body: JSON.stringify({ title, points })
+			body: JSON.stringify({ title, points, description })
+		}),
+
+	updateTask: (
+		id: number,
+		patch: {
+			title?: string;
+			description?: string | null;
+			points?: number;
+			deadline?: string | null;
+		}
+	) =>
+		request<Task>(`/api/tasks/${id}`, {
+			method: 'PATCH',
+			body: JSON.stringify(patch)
 		}),
 
 	acceptTask: (id: number) => request<Task>(`/api/tasks/${id}/accept`, { method: 'POST' }),

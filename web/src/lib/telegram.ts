@@ -19,6 +19,7 @@ interface TelegramWebApp {
 	ready(): void;
 	expand(): void;
 	initData: string;
+	initDataUnsafe?: { start_param?: string };
 	themeParams: ThemeParams;
 	colorScheme: 'light' | 'dark';
 	onEvent(event: string, cb: () => void): void;
@@ -108,6 +109,14 @@ export function initTelegram(): void {
 /** Raw initData for the `Authorization: tma` header ('' outside Telegram). */
 export function getInitData(): string {
 	return getWebApp()?.initData ?? '';
+}
+
+/**
+ * start_param from a Mini App direct link (t.me/<bot>/<app>?startapp=...),
+ * e.g. 'task-5' when opened from a task's edit button in a group.
+ */
+export function getStartParam(): string | null {
+	return getWebApp()?.initDataUnsafe?.start_param ?? null;
 }
 
 export function haptic(type: 'success' | 'error' | 'warning' = 'success'): void {
