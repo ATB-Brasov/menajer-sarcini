@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import { invalidateAll } from '$app/navigation';
+	import { browser } from '$app/environment';
 	import {
 		api,
 		ROLE_LABELS,
@@ -10,24 +12,21 @@
 	} from '$lib/api';
 	import { haptic } from '$lib/telegram';
 
-	let volunteers = $state<Volunteer[]>([]);
+	let { data } = $props();
+
+	// Roster is rendered server-side (see +page.server.ts).
+	let volunteers = $derived(data.volunteers);
 	let me = $state<Volunteer | null>(null);
 	let error = $state<string | null>(null);
-	let loading = $state(true);
 	let busyId = $state<number | null>(null);
 
 	const canManage = $derived(me !== null && isAdmin(me.role));
 
-	async function load() {
-		loading = true;
-		error = null;
-		try {
-			[volunteers, me] = await Promise.all([api.listVolunteers(), api.me().catch(() => null)]);
-		} catch (e) {
-			error = e instanceof Error ? e.message : String(e);
-		} finally {
-			loading = false;
-		}
+	if (browser) {
+		api
+			.me()
+			.then((v) => (me = v))
+			.catch(() => (me = null));
 	}
 
 	async function setRole(v: Volunteer, role: VolunteerRole) {
@@ -37,7 +36,7 @@
 		try {
 			await api.setRole(v.telegramId, role);
 			haptic('success');
-			await load();
+			await invalidateAll();
 		} catch (e) {
 			haptic('error');
 			error = e instanceof Error ? e.message : String(e);
@@ -45,8 +44,6 @@
 			busyId = null;
 		}
 	}
-
-	load();
 </script>
 
 <a class="text-tg-link inline-block pb-1 no-underline" href={resolve('/')}>← înapoi</a>
@@ -57,9 +54,7 @@
 	<p class="text-danger">{error}</p>
 {/if}
 
-{#if loading}
-	<p class="text-hint">Se încarcă…</p>
-{:else if volunteers.length === 0}
+{#if volunteers.length === 0}
 	<p class="text-hint">Nu există voluntari încă.</p>
 {:else}
 	<ul>

@@ -1,21 +1,16 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import {
-		api,
-		STATUS_LABELS,
-		volunteerName,
-		isAdmin,
-		formatDate,
-		type TaskWithNotes,
-		type Volunteer
-	} from '$lib/api';
+	import { invalidateAll } from '$app/navigation';
+	import { browser } from '$app/environment';
+	import { api, STATUS_LABELS, volunteerName, isAdmin, formatDate, type Volunteer } from '$lib/api';
 	import { haptic } from '$lib/telegram';
 
 	let { data } = $props();
 
-	let task = $derived<TaskWithNotes | null>(data.task);
+	// Task and roster are rendered server-side (see +page.server.ts).
+	let task = $derived(data.task);
+	let names = $derived(new Map(data.volunteers.map((v) => [v.telegramId, volunteerName(v)])));
 	let me = $state<Volunteer | null>(null);
-	let names = $state<Map<number, string>>(new Map());
 	let error = $state<string | null>(null);
 	let busy = $state(false);
 	let noteText = $state('');
@@ -32,14 +27,6 @@
 			(isAdmin(me.role) || task.assigneeId === me.telegramId)
 	);
 
-	async function reload(id: number) {
-		try {
-			task = await api.getTask(id);
-		} catch (e) {
-			error = e instanceof Error ? e.message : String(e);
-		}
-	}
-
 	async function act(fn: () => Promise<unknown>) {
 		if (busy || !task) return;
 		busy = true;
@@ -47,7 +34,7 @@
 		try {
 			await fn();
 			haptic('success');
-			await reload(task.id);
+			await invalidateAll();
 		} catch (e) {
 			haptic('error');
 			error = e instanceof Error ? e.message : String(e);
@@ -100,14 +87,13 @@
 		});
 	}
 
-	api
-		.me()
-		.then((v) => (me = v))
-		.catch(() => (me = null));
-	api
-		.listVolunteers()
-		.then((vs) => (names = new Map(vs.map((v) => [v.telegramId, volunteerName(v)]))))
-		.catch(() => {});
+	// User identity only exists client-side (Telegram injects initData).
+	if (browser) {
+		api
+			.me()
+			.then((v) => (me = v))
+			.catch(() => (me = null));
+	}
 </script>
 
 <a class="text-tg-link inline-block pb-1 no-underline" href={resolve('/')}>← înapoi</a>

@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { goto } from '$app/navigation';
-	import { api, STATUS_LABELS, isAdmin, type Task, type Volunteer } from '$lib/api';
+	import { goto, invalidateAll } from '$app/navigation';
+	import { browser } from '$app/environment';
+	import { api, STATUS_LABELS, isAdmin, type Volunteer } from '$lib/api';
 	import { initTelegram, getStartParam } from '$lib/telegram';
 
 	initTelegram();
@@ -10,47 +11,40 @@
 	const startMatch = getStartParam()?.match(/^task-(\d+)$/);
 	if (startMatch) void goto(resolve(`/tasks/${startMatch[1]}`));
 
-	let tasks = $state<Task[]>([]);
-	let points = $state(0);
+	let { data } = $props();
+
+	// Tasks are rendered server-side (see +page.server.ts) — no empty first paint.
+	let tasks = $derived(data.tasks);
 	let me = $state<Volunteer | null>(null);
 	let error = $state<string | null>(null);
-	let loading = $state(true);
 	let newTitle = $state('');
 	let creating = $state(false);
 
+	const points = $derived(me?.points ?? 0);
 	const canCreate = $derived(me !== null && isAdmin(me.role));
 
-	async function load() {
-		loading = true;
-		error = null;
-		try {
-			[tasks, points, me] = await Promise.all([
-				api.listTasks(),
-				api.getPoints().then((r) => r.points),
-				api.me().catch(() => null)
-			]);
-		} catch (e) {
-			error = e instanceof Error ? e.message : String(e);
-		} finally {
-			loading = false;
-		}
+	// User identity only exists client-side (Telegram injects initData).
+	if (browser) {
+		api
+			.me()
+			.then((v) => (me = v))
+			.catch(() => (me = null));
 	}
 
 	async function create() {
 		if (!newTitle.trim() || creating) return;
 		creating = true;
+		error = null;
 		try {
 			await api.createTask(newTitle.trim());
 			newTitle = '';
-			await load();
+			await invalidateAll();
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);
 		} finally {
 			creating = false;
 		}
 	}
-
-	load();
 </script>
 
 <h1 class="pt-2 pb-1 text-xl font-bold">ATBot — Sarcini</h1>
@@ -79,9 +73,7 @@
 	</form>
 {/if}
 
-{#if loading}
-	<p class="text-hint">Se încarcă…</p>
-{:else if error}
+{#if error}
 	<p class="text-danger">{error}</p>
 {:else if tasks.length === 0}
 	<p class="text-hint">Nu există sarcini.</p>
