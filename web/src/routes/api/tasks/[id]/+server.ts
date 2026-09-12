@@ -1,10 +1,11 @@
-import { json, error } from '@sveltejs/kit';
-import { handle, getService } from '$lib/server/api';
+import { json } from '@sveltejs/kit';
+import { handle, getService, parseBody, requireVolunteer, statusSchema } from '$lib/server/api';
 import type { RequestHandler } from './$types';
 
-export const GET: RequestHandler = async ({ params }) =>
+export const PATCH: RequestHandler = async ({ params, request }) =>
 	handle(async () => {
-		const task = await getService().getTask(Number(params.id));
-		if (!task) error(404, 'Sarcina nu există');
+		const volunteer = await requireVolunteer(request);
+		const body = await parseBody(request, statusSchema);
+		const task = await getService().setStatus(Number(params.id), body.status, volunteer.telegramId);
 		return json(task);
 	});

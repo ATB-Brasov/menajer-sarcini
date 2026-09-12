@@ -7,6 +7,35 @@ export const STATUS_LABELS: Record<TaskStatus, string> = {
 	finished: 'Terminat'
 };
 
+export type VolunteerRole = 'owner' | 'admin' | 'volunteer';
+
+export const ROLE_LABELS: Record<VolunteerRole, string> = {
+	owner: 'Proprietar',
+	admin: 'Administrator',
+	volunteer: 'Voluntar'
+};
+
+export interface Volunteer {
+	telegramId: number;
+	firstName: string | null;
+	lastName: string | null;
+	username: string | null;
+	role: VolunteerRole;
+	points: number;
+	createdAt: string;
+}
+
+/** Display name for a volunteer, falling back to id. */
+export function volunteerName(v: Pick<Volunteer, 'firstName' | 'lastName' | 'telegramId'>): string {
+	const name = [v.firstName, v.lastName].filter(Boolean).join(' ').trim();
+	return name || `#${v.telegramId}`;
+}
+
+/** Admins and owners share elevated permissions. */
+export function isAdmin(role: VolunteerRole): boolean {
+	return role === 'admin' || role === 'owner';
+}
+
 export interface Task {
 	id: number;
 	title: string;

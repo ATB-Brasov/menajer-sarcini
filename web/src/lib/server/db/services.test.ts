@@ -89,6 +89,7 @@ describe('TaskService', () => {
 
 	it('adds notes and returns them with the task', async () => {
 		const task = await service.createTask('y');
+		await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
 		await service.addNote(task.id, 42, 'primul comentariu');
 		await service.addNote(task.id, null, 'al doilea');
 		const withNotes = await service.getTask(task.id);
@@ -104,5 +105,108 @@ describe('TaskService', () => {
 
 	it('returns null for missing tasks on getTask', async () => {
 		expect(await service.getTask(999)).toBeNull();
+	});
+});
+
+describe('volunteers & roles', () => {
+	let service: TaskService;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	it('upserts a volunteer and refreshes names without clobbering role/points', async () => {
+		await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
+		await service.bootstrapOwner(42);
+		await service.upsertVolunteer({ telegramId: 42, firstName: 'Anca', username: 'anca' });
+
+		const v = await service.getVolunteer(42);
+		expect(v?.firstName).toBe('Anca');
+		expect(v?.username).toBe('anca');
+		expect(v?.role).toBe('owner');
+	});
+
+	it('bootstraps the owner idempotently', async () => {
+		await service.bootstrapOwner(1);
+		await service.bootstrapOwner(1);
+		const v = await service.getVolunteer(1);
+		expect(v?.role).toBe('owner');
+	});
+
+	it('forbids volunteers from creating tasks', async () => {
+		await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
+		await expect(service.createTask('x', 1, 42)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+	});
+
+	it('allows admins to create tasks', async () => {
+		await service.bootstrapOwner(1);
+		const task = await service.createTask('x', 1, 1);
+		expect(task.id).toBeGreaterThan(0);
+	});
+
+	it('admins promote volunteers and demote admins', async () => {
+		await service.bootstrapOwner(1);
+		await service.upsertVolunteer({ telegramId: 2, firstName: 'Dan' });
+		const admin = await service.setRole(2, 'admin', 1);
+		expect(admin.role).toBe('admin');
+
+		await service.upsertVolunteer({ telegramId: 3, firstName: 'Eva' });
+		const promoted = await service.setRole(3, 'admin', 2);
+		expect(promoted.role).toBe('admin');
+
+		const demoted = await service.setRole(3, 'volunteer', 2);
+		expect(demoted.role).toBe('volunteer');
+	});
+
+	it('admins cannot modify owners', async () => {
+		await service.bootstrapOwner(1);
+		await service.upsertVolunteer({ telegramId: 2, firstName: 'Dan' });
+		await service.setRole(2, 'admin', 1);
+		await expect(service.setRole(1, 'volunteer', 2)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+	});
+
+	it('the last owner cannot be demoted', async () => {
+		await service.bootstrapOwner(1);
+		await expect(service.setRole(1, 'volunteer', 1)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+	});
+
+	it('volunteers cannot change roles', async () => {
+		await service.upsertVolunteer({ telegramId: 2, firstName: 'Dan' });
+		await expect(service.setRole(2, 'admin', 2)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+	});
+
+	it('cancel: assignee can cancel own task, others cannot, admins can', async () => {
+		await service.bootstrapOwner(1);
+		const task = await service.createTask('x', 1, 1);
+		await service.acceptTask(task.id, 42);
+
+		await service.upsertVolunteer({ telegramId: 43, firstName: 'Radu' });
+		await expect(service.setStatus(task.id, 'canceled', 43)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+
+		await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
+		const canceled = await service.setStatus(task.id, 'canceled', 42);
+		expect(canceled.status).toBe('canceled');
+	});
+
+	it('admins can cancel any working task', async () => {
+		await service.bootstrapOwner(1);
+		const task = await service.createTask('x', 1, 1);
+		await service.acceptTask(task.id, 42);
+		const canceled = await service.setStatus(task.id, 'canceled', 1);
+		expect(canceled.status).toBe('canceled');
 	});
 });

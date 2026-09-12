@@ -1,14 +1,35 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { api, STATUS_LABELS, type TaskWithNotes } from '$lib/api';
+	import {
+		api,
+		STATUS_LABELS,
+		volunteerName,
+		isAdmin,
+		type TaskWithNotes,
+		type Volunteer
+	} from '$lib/api';
 	import { haptic } from '$lib/telegram';
 
 	let { data } = $props();
 
 	let task = $derived<TaskWithNotes | null>(data.task);
+	let me = $state<Volunteer | null>(null);
+	let names = $state<Map<number, string>>(new Map());
 	let error = $state<string | null>(null);
 	let busy = $state(false);
 	let noteText = $state('');
+
+	function displayName(id: number | null): string {
+		if (id === null) return '—';
+		return names.get(id) ?? `#${id}`;
+	}
+
+	const canCancel = $derived(
+		task !== null &&
+			task.status === 'working' &&
+			me !== null &&
+			(isAdmin(me.role) || task.assigneeId === me.telegramId)
+	);
 
 	async function reload(id: number) {
 		try {
@@ -36,6 +57,7 @@
 
 	const accept = () => act(() => api.acceptTask(task!.id));
 	const finish = () => act(() => api.finishTask(task!.id));
+	const cancel = () => act(() => api.cancelTask(task!.id));
 
 	async function addNote() {
 		if (!noteText.trim() || !task) return;
@@ -44,6 +66,15 @@
 			noteText = '';
 		});
 	}
+
+	api
+		.me()
+		.then((v) => (me = v))
+		.catch(() => (me = null));
+	api
+		.listVolunteers()
+		.then((vs) => (names = new Map(vs.map((v) => [v.telegramId, volunteerName(v)]))))
+		.catch(() => {});
 </script>
 
 <a class="back" href={resolve('/')}>← înapoi</a>
@@ -60,7 +91,7 @@
 
 	<dl>
 		<dt class="muted">Responsabil</dt>
-		<dd>{task.assigneeId ?? '—'}</dd>
+		<dd>{displayName(task.assigneeId)}</dd>
 		<dt class="muted">Termen</dt>
 		<dd>{task.deadline ?? '—'}</dd>
 		<dt class="muted">Început</dt>
@@ -77,6 +108,9 @@
 		<button class="action" onclick={accept} disabled={busy}>Acceptă sarcina</button>
 	{:else if task.status === 'working'}
 		<button class="action" onclick={finish} disabled={busy}>Terminată ✓</button>
+		{#if canCancel}
+			<button class="action secondary" onclick={cancel} disabled={busy}>Anulează</button>
+		{/if}
 	{/if}
 
 	<h2>Comentarii</h2>
@@ -96,7 +130,7 @@
 		<ul>
 			{#each task.notes as note (note.id)}
 				<li>
-					<span class="muted">{note.authorId ?? 'anonim'}:</span>
+					<span class="muted">{note.authorId ? displayName(note.authorId) : 'anonim'}:</span>
 					{note.text}
 				</li>
 			{/each}
@@ -129,7 +163,12 @@
 		width: 100%;
 		padding: 0.7rem;
 		font-size: 1rem;
-		margin: 0.5rem 0 1rem;
+		margin: 0.5rem 0 0;
+	}
+	.action.secondary {
+		background: var(--tg-secondary-bg);
+		color: var(--tg-destructive-text, #e15b64);
+		margin-bottom: 1rem;
 	}
 	form {
 		display: flex;

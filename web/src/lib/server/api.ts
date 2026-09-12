@@ -1,8 +1,9 @@
 import { json, error } from '@sveltejs/kit';
 import { z } from 'zod';
-import { getAuthorizedUserId } from '$lib/server/auth';
+import { getAuthorizedUser } from '$lib/server/auth';
 import { ServiceError, TaskService } from '$lib/server/core/services';
 import { createDb } from '$lib/server/db';
+import type { Volunteer } from '$lib/types';
 
 const createSchema = z.object({
 	title: z.string().trim().min(1).max(200),
@@ -13,9 +14,27 @@ const noteSchema = z.object({
 	text: z.string().trim().min(1).max(2000)
 });
 
+const roleSchema = z.object({
+	role: z.enum(['owner', 'admin', 'volunteer'])
+});
+
+const statusSchema = z.object({
+	status: z.enum(['idle', 'working', 'canceled', 'finished'])
+});
+
 export function getService(): TaskService {
 	return new TaskService(createDb());
 }
+
+const ERROR_STATUS: Record<ServiceError['code'], number> = {
+	task_not_found: 404,
+	volunteer_not_found: 404,
+	not_assignee: 403,
+	forbidden: 403,
+	task_not_idle: 409,
+	task_not_working: 409,
+	invalid_role: 400
+};
 
 /** Runs a handler, mapping domain errors to HTTP responses. */
 export async function handle(fn: () => Promise<Response>): Promise<Response> {
@@ -23,18 +42,25 @@ export async function handle(fn: () => Promise<Response>): Promise<Response> {
 		return await fn();
 	} catch (e) {
 		if (e instanceof ServiceError) {
-			const status = e.code === 'task_not_found' ? 404 : e.code === 'not_assignee' ? 403 : 409;
-			return json({ error: e.code, message: e.message }, { status });
+			return json({ error: e.code, message: e.message }, { status: ERROR_STATUS[e.code] });
 		}
 		throw e;
 	}
 }
 
-/** 401s unless the request carries a valid Mini App identity (or dev header). */
-export async function requireUser(request: Request): Promise<number> {
-	const userId = getAuthorizedUserId(request);
-	if (userId === null) error(401, 'Neautorizat');
-	return userId;
+/**
+ * 401s unless the request carries a valid Mini App identity (or dev header);
+ * upserts the volunteer so names stay fresh and the row (with role) exists.
+ */
+export async function requireVolunteer(request: Request): Promise<Volunteer> {
+	const user = getAuthorizedUser(request);
+	if (!user) error(401, 'Neautorizat');
+	return getService().upsertVolunteer({
+		telegramId: user.id,
+		firstName: user.firstName ?? null,
+		lastName: user.lastName ?? null,
+		username: user.username ?? null
+	});
 }
 
 export async function parseBody<T extends z.ZodType>(
@@ -46,4 +72,4 @@ export async function parseBody<T extends z.ZodType>(
 	return result.data;
 }
 
-export { createSchema, noteSchema };
+export { createSchema, noteSchema, roleSchema, statusSchema };

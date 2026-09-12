@@ -1,22 +1,29 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { api, STATUS_LABELS, type Task } from '$lib/api';
+	import { api, STATUS_LABELS, isAdmin, type Task, type Volunteer } from '$lib/api';
 	import { initTelegram } from '$lib/telegram';
 
 	initTelegram();
 
 	let tasks = $state<Task[]>([]);
 	let points = $state(0);
+	let me = $state<Volunteer | null>(null);
 	let error = $state<string | null>(null);
 	let loading = $state(true);
 	let newTitle = $state('');
 	let creating = $state(false);
 
+	const canCreate = $derived(me !== null && isAdmin(me.role));
+
 	async function load() {
 		loading = true;
 		error = null;
 		try {
-			[tasks, points] = await Promise.all([api.listTasks(), api.getPoints().then((r) => r.points)]);
+			[tasks, points, me] = await Promise.all([
+				api.listTasks(),
+				api.getPoints().then((r) => r.points),
+				api.me().catch(() => null)
+			]);
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);
 		} finally {
@@ -43,17 +50,22 @@
 
 <h1>ATBot — Sarcini</h1>
 
-<p class="points">Punctele tale: <strong>{points}</strong></p>
+<p class="points">
+	Punctele tale: <strong>{points}</strong>
+	· <a href={resolve('/voluntari')}>voluntari</a>
+</p>
 
-<form
-	onsubmit={(e) => {
-		e.preventDefault();
-		create();
-	}}
->
-	<input type="text" placeholder="Sarcină nouă…" bind:value={newTitle} maxlength={200} />
-	<button type="submit" disabled={creating || !newTitle.trim()}>Adaugă</button>
-</form>
+{#if canCreate}
+	<form
+		onsubmit={(e) => {
+			e.preventDefault();
+			create();
+		}}
+	>
+		<input type="text" placeholder="Sarcină nouă…" bind:value={newTitle} maxlength={200} />
+		<button type="submit" disabled={creating || !newTitle.trim()}>Adaugă</button>
+	</form>
+{/if}
 
 {#if loading}
 	<p class="muted">Se încarcă…</p>

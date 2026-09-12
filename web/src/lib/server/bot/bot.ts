@@ -1,5 +1,6 @@
 import { Bot, type Context } from 'grammy';
-import type { TaskWithNotes } from '$lib/types';
+import type { TaskWithNotes, Volunteer, VolunteerRole } from '$lib/types';
+import { ROLE_LABELS, volunteerName } from '$lib/types';
 import type { TaskService } from '$lib/server/core/services';
 import { ServiceError } from '$lib/server/core/services';
 
@@ -25,10 +26,6 @@ data început: ${task.startedAt ?? '—'}
 data sfîrșit: ${task.finishedAt ?? '—'}${notesText}`;
 }
 
-const USAGE_ID = `utilizare: /sarcina «id_sarcină»
-
-eroare: parametrul «id_sarcină» lipsește`;
-
 async function replyTask(ctx: Context, service: TaskService, id: number): Promise<void> {
 	const task = await service.getTask(id);
 	if (!task) {
@@ -44,6 +41,15 @@ function parseId(args?: string): number | null {
 	return Number.isInteger(id) && id > 0 ? id : null;
 }
 
+function formatVolunteer(v: Volunteer): string {
+	const handle = v.username ? ` (@${v.username})` : '';
+	return `${volunteerName(v)}${handle} — ${v.telegramId} · ${ROLE_LABELS[v.role]} · ${v.points} puncte`;
+}
+
+const USAGE_ID = `utilizare: /sarcina «id_sarcină»
+
+eroare: parametrul «id_sarcină» lipsește`;
+
 export function createBot(
 	token: string,
 	service: TaskService,
@@ -51,6 +57,19 @@ export function createBot(
 	miniappShortName?: string
 ): Bot {
 	const bot = new Bot(token);
+
+	// Keep volunteer profiles fresh on every interaction.
+	bot.use(async (ctx, next) => {
+		if (ctx.from && !ctx.from.is_bot) {
+			await service.upsertVolunteer({
+				telegramId: ctx.from.id,
+				firstName: ctx.from.first_name,
+				lastName: ctx.from.last_name,
+				username: ctx.from.username
+			});
+		}
+		await next();
+	});
 
 	bot.command('start', (ctx) =>
 		ctx.reply(
@@ -63,15 +82,16 @@ export function createBot(
 		ctx.reply(
 			'🤖 ATBot — gestionarea sarcinilor\n\n' +
 				'Cum începi:\n' +
-				'1. Creează o sarcină: /sarcina_noua «titlu»\n' +
-				'2. Vezi lista: /sarcini\n' +
-				'3. Ia o sarcină în lucru: /accept_sarcina «id»\n' +
-				'4. Când ai terminat: /sarcina_gata «id»\n' +
+				'1. Vezi lista de sarcini: /sarcini\n' +
+				'2. Ia o sarcină în lucru: /accept_sarcina «id»\n' +
+				'3. Când ai terminat: /sarcina_gata «id»\n' +
 				'   Primești puncte pentru fiecare sarcină terminată!\n\n' +
 				'Detalii despre o sarcină: /sarcina «id»\n' +
-				'Scurtătură: scrie /sarcina_5 pentru sarcina #5\n\n' +
+				'Scurtătură: scrie /sarcina_5 pentru sarcina #5\n' +
+				'Lista voluntarilor: /voluntari\n\n' +
 				appLine +
-				'Descrierea fiecărei comenzi o găsești în meniul de comenzi al botului.'
+				'Descrierea fiecărei comenzi o găsești în meniul de comenzi al botului.\n' +
+				'Doar pentru administratori: /sarcina_noua «titlu», /promoveaza «id», /degradeaza «id»'
 		);
 	});
 
@@ -114,15 +134,24 @@ export function createBot(
 	});
 
 	bot.command('sarcina_noua', async (ctx) => {
+		if (!ctx.from) return;
 		const title = ctx.match?.trim();
 		if (!title) {
 			await ctx.reply('utilizare: /sarcina_noua «titlu»\n\neroare: lipsește parametrul «titlu»');
 			return;
 		}
-		const task = await service.createTask(title);
-		await ctx.reply(`Am adăugat sarcină cu titlul: «${esc(task.title)}» (#${task.id})`, {
-			parse_mode: 'HTML'
-		});
+		try {
+			const task = await service.createTask(title, 1, ctx.from.id);
+			await ctx.reply(`Am adăugat sarcină cu titlul: «${esc(task.title)}» (#${task.id})`, {
+				parse_mode: 'HTML'
+			});
+		} catch (e) {
+			if (e instanceof ServiceError) {
+				await ctx.reply(`eroare: ${e.message}`);
+				return;
+			}
+			throw e;
+		}
 	});
 
 	bot.command('sarcini', async (ctx) => {
@@ -188,6 +217,43 @@ export function createBot(
 	bot.command(['sarcina_modifica', 'mod'], (ctx) =>
 		ctx.reply(`Comanda /mod este în dezvoltare. Parametri: «${ctx.match ?? ''}»`)
 	);
+
+	bot.command('voluntari', async (ctx) => {
+		const volunteers = await service.listVolunteers();
+		if (volunteers.length === 0) {
+			await ctx.reply('Nu există voluntari încă.');
+			return;
+		}
+		const lines = volunteers.map((v) => `• ${esc(formatVolunteer(v))}`).join('\n');
+		await ctx.reply(`Voluntari:\n\n${lines}`, { parse_mode: 'HTML' });
+	});
+
+	const roleCommand = (command: 'promoveaza' | 'degradeaza', role: VolunteerRole) =>
+		bot.command(command, async (ctx) => {
+			if (!ctx.from) return;
+			const id = parseId(ctx.match);
+			if (id === null) {
+				await ctx.reply(
+					`utilizare: /${command} «id_voluntar»\n\neroare: lipsește parametrul «id_voluntar»`
+				);
+				return;
+			}
+			try {
+				const volunteer = await service.setRole(id, role, ctx.from.id);
+				await ctx.reply(`Am actualizat rolul: ${esc(formatVolunteer(volunteer))}`, {
+					parse_mode: 'HTML'
+				});
+			} catch (e) {
+				if (e instanceof ServiceError) {
+					await ctx.reply(`eroare: ${e.message}`);
+					return;
+				}
+				throw e;
+			}
+		});
+
+	roleCommand('promoveaza', 'admin');
+	roleCommand('degradeaza', 'volunteer');
 
 	// /sarcina_<id> shortcut messages
 	bot.hears(/^\/sarcina_(\d+)(@\S+)?$/, async (ctx) => {

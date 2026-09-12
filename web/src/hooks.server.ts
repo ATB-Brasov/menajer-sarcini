@@ -15,18 +15,23 @@ let started = false;
 export async function init(): Promise<void> {
 	await runMigrations(env.DATABASE_URL ?? 'file:data/atbot.db', env.TURSO_AUTH_TOKEN);
 
+	const service = new TaskService(createDb());
+
+	// Bootstrap the owner account from OWNER_TELEGRAM_ID (idempotent).
+	const ownerId = env.OWNER_TELEGRAM_ID;
+	if (ownerId && /^\d+$/.test(ownerId)) {
+		await service.bootstrapOwner(Number(ownerId));
+	} else if (ownerId) {
+		console.warn('[init] OWNER_TELEGRAM_ID is not a numeric Telegram id; ignoring');
+	}
+
 	// Skip placeholder tokens (e.g. straight from .env.example)
 	const token = env.BOT_TOKEN;
 	const looksReal = token && /^\d+:[\w-]{30,}$/.test(token);
 
 	if (looksReal && !started) {
 		started = true; // guard against dev-HMR double start
-		const bot = createBot(
-			token,
-			new TaskService(createDb()),
-			env.WEBAPP_URL,
-			env.MINIAPP_SHORT_NAME
-		);
+		const bot = createBot(token, service, env.WEBAPP_URL, env.MINIAPP_SHORT_NAME);
 		await setupBotUi(bot);
 		// Long polling — webhook mode is a documented future option.
 		void bot.start({

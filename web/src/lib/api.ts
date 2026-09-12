@@ -1,10 +1,15 @@
 import { getInitData } from '$lib/telegram';
 import {
 	STATUS_LABELS,
+	ROLE_LABELS,
+	volunteerName,
+	isAdmin,
 	type Note,
 	type Task,
 	type TaskStatus,
-	type TaskWithNotes
+	type TaskWithNotes,
+	type Volunteer,
+	type VolunteerRole
 } from '$lib/types';
 
 /**
@@ -60,14 +65,30 @@ export const api = {
 
 	finishTask: (id: number) => request<Task>(`/api/tasks/${id}/finish`, { method: 'POST' }),
 
+	cancelTask: (id: number) =>
+		request<Task>(`/api/tasks/${id}`, {
+			method: 'PATCH',
+			body: JSON.stringify({ status: 'canceled' })
+		}),
+
 	addNote: (id: number, text: string) =>
 		request<Note>(`/api/tasks/${id}/notes`, {
 			method: 'POST',
 			body: JSON.stringify({ text })
 		}),
 
-	getPoints: () => request<{ points: number }>('/api/me/points')
+	getPoints: () => request<{ points: number }>('/api/me/points'),
+
+	me: () => request<Volunteer>('/api/me'),
+
+	listVolunteers: () => request<Volunteer[]>('/api/volunteers'),
+
+	setRole: (id: number, role: VolunteerRole) =>
+		request<Volunteer>(`/api/volunteers/${id}`, {
+			method: 'PATCH',
+			body: JSON.stringify({ role })
+		})
 };
 
-export { STATUS_LABELS };
-export type { Task, TaskStatus, TaskWithNotes, Note };
+export { STATUS_LABELS, ROLE_LABELS, volunteerName, isAdmin };
+export type { Task, TaskStatus, TaskWithNotes, Note, Volunteer, VolunteerRole };

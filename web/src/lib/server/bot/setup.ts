@@ -11,11 +11,14 @@ export async function setupBotUi(bot: Bot): Promise<void> {
 	await bot.api.setMyCommands([
 		{ command: 'ajutor', description: 'Cum se folosește botul' },
 		{ command: 'app', description: 'Deschide aplicația de sarcini' },
-		{ command: 'sarcina_noua', description: 'Adaugă o sarcină nouă' },
 		{ command: 'sarcini', description: 'Arată lista de sarcini' },
 		{ command: 'sarcina', description: 'Detalii despre o sarcină' },
 		{ command: 'accept_sarcina', description: 'Ia o sarcină în lucru' },
-		{ command: 'sarcina_gata', description: 'Marchează sarcina ca terminată' }
+		{ command: 'sarcina_gata', description: 'Marchează sarcina ca terminată' },
+		{ command: 'voluntari', description: 'Lista voluntarilor și punctele lor' },
+		{ command: 'sarcina_noua', description: 'Adaugă o sarcină nouă (admin)' },
+		{ command: 'promoveaza', description: 'Fă voluntarul administrator (admin)' },
+		{ command: 'degradeaza', description: 'Retrogradează un administrator (admin)' }
 	]);
 
 	if (webappUrl) {

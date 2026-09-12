@@ -49,8 +49,27 @@ Mini App's signed `initData` instead.
 
 ### Bot commands
 
-`/sarcina_noua <titlu>`, `/sarcini`, `/sarcina <id>`, `/sarcina_<id>`,
-`/accept_sarcina <id>`, `/sarcina_gata <id>`, `/mod` (WIP).
+`/ajutor`, `/app`, `/sarcini`, `/sarcina <id>`, `/sarcina_<id>`,
+`/accept_sarcina <id>`, `/sarcina_gata <id>`, `/voluntari`,
+`/sarcina_noua <titlu>` (admin), `/promoveaza <id>` (admin),
+`/degradeaza <id>` (admin), `/mod` (WIP).
+
+### Roles & users
+
+Volunteers are provisioned automatically the first time they interact (bot
+message or Mini App request) — Telegram names/usernames are refreshed on every
+interaction. Roles:
+
+- **owner** — full control; bootstrapped at startup from `OWNER_TELEGRAM_ID`
+  in `.env` (find your id by messaging @userinfobot). The owner account is
+  tied to the NGO's contact: contact@atbbrasov.ro
+- **admin** — can create tasks, cancel any task, and promote/demote
+  volunteers (bot commands or the /voluntari page)
+- **volunteer** — can accept, finish, and comment on tasks; can cancel a task
+  they took on
+
+Role changes are enforced server-side in `TaskService`; admins cannot modify
+owners and the last owner can never be demoted.
 
 ### Checks
 

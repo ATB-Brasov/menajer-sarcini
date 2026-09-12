@@ -1,11 +1,19 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, ne, sql } from 'drizzle-orm';
 import type { Db } from '$lib/server/db';
 import { notes, tasks, volunteers } from '$lib/server/db/schema';
-import type { Note, Task, TaskStatus, TaskWithNotes } from '$lib/types';
+import type { Note, Task, TaskStatus, TaskWithNotes, Volunteer, VolunteerRole } from '$lib/types';
+import { isAdmin as isAdminRole } from '$lib/types';
 
 export class ServiceError extends Error {
 	constructor(
-		public code: 'task_not_found' | 'task_not_idle' | 'task_not_working' | 'not_assignee',
+		public code:
+			| 'task_not_found'
+			| 'task_not_idle'
+			| 'task_not_working'
+			| 'not_assignee'
+			| 'forbidden'
+			| 'volunteer_not_found'
+			| 'invalid_role',
 		message: string
 	) {
 		super(message);
@@ -44,10 +52,125 @@ function toNote(row: typeof notes.$inferSelect): Note {
 	};
 }
 
+function toVolunteer(row: typeof volunteers.$inferSelect): Volunteer {
+	return {
+		telegramId: row.telegramId,
+		firstName: row.firstName,
+		lastName: row.lastName,
+		username: row.username,
+		role: row.role,
+		points: row.points,
+		createdAt: toDate(row.createdAt).toISOString()
+	};
+}
+
 export class TaskService {
 	constructor(private db: Db) {}
 
-	async createTask(title: string, points = 1): Promise<Task> {
+	// --- volunteers ---
+
+	/** Inserts the volunteer if missing, refreshing profile fields otherwise. Never touches role or points. */
+	async upsertVolunteer(profile: {
+		telegramId: number;
+		firstName?: string | null;
+		lastName?: string | null;
+		username?: string | null;
+	}): Promise<Volunteer> {
+		const values = {
+			telegramId: profile.telegramId,
+			firstName: profile.firstName ?? null,
+			lastName: profile.lastName ?? null,
+			username: profile.username ?? null
+		};
+		const [row] = await this.db
+			.insert(volunteers)
+			.values(values)
+			.onConflictDoUpdate({
+				target: volunteers.telegramId,
+				set: {
+					firstName: sql`coalesce(excluded.first_name, ${volunteers.firstName})`,
+					lastName: sql`coalesce(excluded.last_name, ${volunteers.lastName})`,
+					username: sql`coalesce(excluded.username, ${volunteers.username})`
+				}
+			})
+			.returning();
+		return toVolunteer(row);
+	}
+
+	/** Idempotent startup bootstrap: ensures the configured owner exists with the owner role. */
+	async bootstrapOwner(telegramId: number): Promise<void> {
+		await this.upsertVolunteer({ telegramId });
+		await this.db
+			.update(volunteers)
+			.set({ role: 'owner' })
+			.where(and(eq(volunteers.telegramId, telegramId), ne(volunteers.role, 'owner')));
+	}
+
+	async getVolunteer(telegramId: number): Promise<Volunteer | null> {
+		const [row] = await this.db
+			.select()
+			.from(volunteers)
+			.where(eq(volunteers.telegramId, telegramId));
+		return row ? toVolunteer(row) : null;
+	}
+
+	async listVolunteers(): Promise<Volunteer[]> {
+		const rows = await this.db.select().from(volunteers).orderBy(volunteers.telegramId);
+		return rows.map(toVolunteer);
+	}
+
+	/**
+	 * Role changes: owner may set anyone to anything; admins may only
+	 * promote volunteers to admin or demote admins to volunteer, and can
+	 * never touch owners (including themselves).
+	 */
+	async setRole(targetId: number, role: VolunteerRole, actorId: number): Promise<Volunteer> {
+		const actor = await this.getVolunteer(actorId);
+		if (!actor || !isAdminRole(actor.role))
+			throw new ServiceError('forbidden', 'Doar administratorii pot schimba rolurile');
+
+		if (actor.role !== 'owner') {
+			const target = await this.getVolunteer(targetId);
+			if (!target)
+				throw new ServiceError('volunteer_not_found', `Voluntarul ${targetId} nu există`);
+			if (target.role === 'owner')
+				throw new ServiceError('forbidden', 'Un administrator nu poate modifica un proprietar');
+			const legal =
+				(target.role === 'volunteer' && role === 'admin') ||
+				(target.role === 'admin' && role === 'volunteer');
+			if (!legal)
+				throw new ServiceError(
+					'forbidden',
+					'Administratorii pot doar promova sau retrograda voluntari'
+				);
+		}
+
+		if (role !== 'owner') {
+			const [remainingOwner] = await this.db
+				.select({ count: sql<number>`count(*)` })
+				.from(volunteers)
+				.where(and(eq(volunteers.role, 'owner'), ne(volunteers.telegramId, targetId)));
+			if (remainingOwner.count === 0)
+				throw new ServiceError('forbidden', 'Nu poți retrograda ultimul proprietar');
+		}
+
+		const [row] = await this.db
+			.update(volunteers)
+			.set({ role })
+			.where(eq(volunteers.telegramId, targetId))
+			.returning();
+		if (!row) throw new ServiceError('volunteer_not_found', `Voluntarul ${targetId} nu există`);
+		return toVolunteer(row);
+	}
+
+	// --- tasks ---
+
+	async createTask(title: string, points = 1, actorId?: number): Promise<Task> {
+		if (actorId !== undefined) {
+			const actor = await this.getVolunteer(actorId);
+			if (!actor || !isAdminRole(actor.role))
+				throw new ServiceError('forbidden', 'Doar administratorii pot crea sarcini');
+		}
 		const [row] = await this.db.insert(tasks).values({ title, points }).returning();
 		return toTask(row);
 	}
@@ -149,9 +272,21 @@ export class TaskService {
 		return rows.map(toNote);
 	}
 
-	async setStatus(id: number, status: TaskStatus): Promise<Task> {
+	async setStatus(id: number, status: TaskStatus, actorId?: number): Promise<Task> {
+		const [existing] = await this.db.select().from(tasks).where(eq(tasks.id, id));
+		if (!existing) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
+
+		if (actorId !== undefined && status === 'canceled') {
+			const actor = await this.getVolunteer(actorId);
+			const canCancel = actor && (isAdminRole(actor.role) || existing.assigneeId === actorId);
+			if (!canCancel)
+				throw new ServiceError(
+					'forbidden',
+					'Doar administratorii sau responsabilul pot anula sarcina'
+				);
+		}
+
 		const [row] = await this.db.update(tasks).set({ status }).where(eq(tasks.id, id)).returning();
-		if (!row) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
 		return toTask(row);
 	}
 }
