@@ -47,19 +47,38 @@ pnpm dev
 
 The app authenticates in two steps:
 
-1. A **session cookie** (`atbot_session`, HttpOnly) is issued by
-   `POST /api/auth/telegram`, which validates Telegram Mini App `initData`
-   (HMAC-signed with the bot token). The hook in `hooks.server.ts` resolves it
-   into `locals.volunteer`, so server loads and SSR are authenticated.
+1. A **session cookie** (`atbot_session`, HttpOnly) is issued on login and
+   resolved by the hook in `hooks.server.ts` into `locals.volunteer`, so server
+   loads and SSR are authenticated.
 2. Since Telegram injects `initData` client-side only, the **first** page load
-   is unauthenticated: the layout shows a login prompt, exchanges `initData`
-   for a session, then `invalidateAll()` re-renders authenticated.
+   in a Mini App is unauthenticated: the layout exchanges `initData`
+   (HMAC-signed with the bot token) for a session, then `invalidateAll()`
+   re-renders authenticated.
 
-In a plain browser during development, `x-dev-user-id` stands in for
-`initData` (enabled only in dev). Set `VITE_DEV_USER_ID` to impersonate a
-specific volunteer (e.g. an admin/owner). Browser login for production
-(Telegram Login Widget, Google, email + password) is planned; all providers
-will mint the same session cookie.
+Login providers:
+
+- **Telegram Mini App** (`POST /api/auth/telegram`) — validates `initData`; the
+  linked account is created/refreshed on first contact. Mini App sessions are
+  issued from `requireVolunteer` whenever the authenticated user isn't already
+  behind a cookie.
+- **Password** (`POST /api/auth/login`) — the closed-app model: administrators
+  create accounts (`POST /api/volunteers` or the /voluntari page), which mints a
+  **temporary password** the admin relays to the member. The member must change
+  it on first login (enforced by the layout). Login is rate-limited per
+  identifier. Passwords are hashed with `node:crypto` scrypt, never stored
+  plain.
+- **Telegram Login Widget** (`POST /api/auth/widget`) — matches the signed
+  widget callback against an existing account by `telegramId`. Members link
+  their Telegram from /cont so they can log in without a password.
+
+In a plain browser during development, `x-dev-user-id` stands in for `initData`
+(enabled only in dev). Set `VITE_DEV_USER_ID` to impersonate a specific
+volunteer (e.g. an admin/owner).
+
+Accounts carry a stable internal `id` (independent of any provider), a nullable
+`telegramId`, an `email`, and an `active` flag. Disabling an account revokes its
+sessions immediately and blocks future logins; owners can never be disabled (or
+modified by admins).
 
 ### Visual checks
 
@@ -76,21 +95,40 @@ CHROME_PATH=$(which chromium) VITE_DEV_USER_ID=<owner-id> \
 ### Bot commands
 
 `/ajutor`, `/app`, `/sarcini`, `/sarcina <id>`, `/sarcina_<id>`,
-`/accept_sarcina <id>`, `/sarcina_gata <id>`, `/voluntari`,
+`/accept_sarcina <id>`, `/sarcina_gata <id>`, `/voluntari`, `/grupe`,
 `/sarcina_noua <titlu>` (admin), `/promoveaza <id>` (admin),
-`/degradeaza <id>` (admin), `/mod` (WIP).
+`/degradeaza <id>` (admin), `/setgrup` (admin, in a group), `/sync` (admin, in
+a group), `/mod` (WIP).
+
+### Groups & the roster
+
+Task groups (e.g. a neighborhood's volunteer chat) are registered with
+`/setgrup` in the group itself, or from the /grupe web page. Each group can
+carry per-group defaults (department, tags) for future per-group task features.
+
+`/sync` (admin, in a registered group) pulls the chat's current administrators
+and merges them into the group's roster — a cache of people tracked from
+interactions (any message in a registered group is recorded). It then creates
+volunteer accounts for roster members who don't have one yet. There is no
+Telegram API to enumerate plain members, so the roster refills as people
+interact; `/sync` can be re-run as needed.
+
+> Note: `/sync`-created accounts have no password — those members log in via
+> the Telegram Mini App or the Login Widget. Password access is granted by an
+> admin creating an account with an email instead.
 
 ### Roles & users
 
-Volunteers are provisioned automatically the first time they interact (bot
-message or Mini App request) — Telegram names/usernames are refreshed on every
-interaction. Roles:
+Accounts are provisioned in two ways: automatically for interactive Telegram
+users (group roster + `OWNER_TELEGRAM_ID`), and manually by admins via the
+/voluntari page (email + temporary password). Telegram names/usernames are
+refreshed on every interaction. Roles:
 
 - **owner** — full control; bootstrapped at startup from `OWNER_TELEGRAM_ID`
   in `.env` (find your id by messaging @userinfobot). The owner account is
   tied to the NGO's contact: contact@atbbrasov.ro
-- **admin** — can create tasks, cancel any task, and promote/demote
-  volunteers (bot commands or the /voluntari page)
+- **admin** — can create tasks, cancel any task, manage accounts (create,
+  promote/demote, enable/disable), and manage groups (`/setgrup`, `/sync`)
 - **volunteer** — can accept, finish, and comment on tasks; can cancel a task
   they took on
 

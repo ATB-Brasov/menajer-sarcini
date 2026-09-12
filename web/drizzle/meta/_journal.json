@@ -29,6 +29,13 @@
       "when": 1789223636155,
       "tag": "0003_classy_barracuda",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1789231255412,
+      "tag": "0004_accounts_roster",
+      "breakpoints": true
     }
   ]
 }

@@ -5,6 +5,8 @@ import {
 	volunteerName,
 	isAdmin,
 	formatDate,
+	type ChatMemberProfile,
+	type Group,
 	type Note,
 	type Task,
 	type TaskStatus,
@@ -105,10 +107,81 @@ export const api = {
 
 	listVolunteers: () => request<Volunteer[]>('/api/volunteers'),
 
+	createAccount: (input: {
+		email: string;
+		firstName?: string;
+		lastName?: string;
+		role?: VolunteerRole;
+	}) =>
+		request<{ volunteer: Volunteer; tempPassword: string }>('/api/volunteers', {
+			method: 'POST',
+			body: JSON.stringify(input)
+		}),
+
 	setRole: (id: number, role: VolunteerRole) =>
 		request<Volunteer>(`/api/volunteers/${id}`, {
 			method: 'PATCH',
 			body: JSON.stringify({ role })
+		}),
+
+	setActive: (id: number, active: boolean) =>
+		request<Volunteer>(`/api/volunteers/${id}`, {
+			method: 'PATCH',
+			body: JSON.stringify({ active })
+		}),
+
+	listGroups: () => request<(Group & { memberCount: number })[]>('/api/groups'),
+
+	createGroup: (chatId: number, title?: string) =>
+		request<Group>('/api/groups', {
+			method: 'POST',
+			body: JSON.stringify({ chatId, title })
+		}),
+
+	updateGroup: (id: number, patch: { department?: string | null; defaultTags?: string | null }) =>
+		request<Group>(`/api/groups/${id}`, {
+			method: 'PATCH',
+			body: JSON.stringify(patch)
+		}),
+
+	groupMembers: (id: number) => request<ChatMemberProfile[]>(`/api/groups/${id}`),
+
+	login: (identifier: string, password: string) =>
+		request<Volunteer>('/api/auth/login', {
+			method: 'POST',
+			body: JSON.stringify({ identifier, password })
+		}),
+
+	loginWithWidget: (user: {
+		id: number;
+		first_name?: string;
+		last_name?: string;
+		username?: string;
+		auth_date: number;
+		hash: string;
+	}) =>
+		request<Volunteer>('/api/auth/widget', {
+			method: 'POST',
+			body: JSON.stringify({ user })
+		}),
+
+	changePassword: (currentPassword: string | undefined, newPassword: string) =>
+		request<{ ok: boolean }>('/api/auth/change-password', {
+			method: 'POST',
+			body: JSON.stringify({ currentPassword, newPassword })
+		}),
+
+	linkTelegram: (user: {
+		id: number;
+		first_name?: string;
+		last_name?: string;
+		username?: string;
+		auth_date: number;
+		hash: string;
+	}) =>
+		request<Volunteer>('/api/auth/link-telegram', {
+			method: 'POST',
+			body: JSON.stringify({ user })
 		}),
 
 	/** Exchanges Telegram initData (or the dev header) for a session cookie. */
@@ -117,5 +190,13 @@ export const api = {
 	logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' })
 };
 
-export { STATUS_LABELS, ROLE_LABELS, volunteerName, isAdmin, formatDate };
+export {
+	STATUS_LABELS,
+	ROLE_LABELS,
+	volunteerName,
+	isAdmin,
+	formatDate,
+	type Group,
+	type ChatMemberProfile
+};
 export type { Task, TaskStatus, TaskWithNotes, Note, Volunteer, VolunteerRole };

@@ -41,6 +41,8 @@
 <p class="text-hint pb-3 text-sm">
 	Punctele tale: <strong class="text-tg-text">{points}</strong>
 	· <a href={resolve('/voluntari')}>voluntari</a>
+	· <a href={resolve('/grupe')}>grupuri</a>
+	· <a href={resolve('/cont')}>cont</a>
 </p>
 
 {#if canCreate}

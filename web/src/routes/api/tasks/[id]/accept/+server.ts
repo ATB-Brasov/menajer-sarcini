@@ -5,6 +5,6 @@ import type { RequestHandler } from './$types';
 export const POST: RequestHandler = async ({ params, request, locals }) =>
 	handle(async () => {
 		const volunteer = await requireVolunteer(request, locals);
-		const task = await getService().acceptTask(Number(params.id), volunteer.telegramId);
+		const task = await getService().acceptTask(Number(params.id), volunteer.id);
 		return json(task);
 	});

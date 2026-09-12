@@ -8,7 +8,7 @@
 
 	// Task and roster are rendered server-side (see +page.server.ts).
 	let task = $derived(data.task);
-	let names = $derived(new Map(data.volunteers.map((v) => [v.telegramId, volunteerName(v)])));
+	let names = $derived(new Map(data.volunteers.map((v) => [v.id, volunteerName(v)])));
 	let me = $derived(data.volunteer);
 	let error = $state<string | null>(null);
 	let busy = $state(false);
@@ -23,7 +23,7 @@
 		task !== null &&
 			task.status === 'working' &&
 			me !== null &&
-			(isAdmin(me.role) || task.assigneeId === me.telegramId)
+			(isAdmin(me.role) || task.assigneeId === me.id)
 	);
 
 	async function act(fn: () => Promise<unknown>) {

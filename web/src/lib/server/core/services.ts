@@ -1,8 +1,26 @@
+import { randomBytes } from 'node:crypto';
 import { and, desc, eq, ne, sql } from 'drizzle-orm';
 import type { Db } from '$lib/server/db';
-import { notes, sessions, tasks, volunteers } from '$lib/server/db/schema';
+import {
+	chatMembers,
+	groups,
+	notes,
+	sessions,
+	tasks,
+	volunteers,
+	type VolunteerRole
+} from '$lib/server/db/schema';
 import { generateSessionToken, hashSessionToken, SESSION_TTL_MS } from '$lib/server/session';
-import type { Note, Task, TaskStatus, TaskWithNotes, Volunteer, VolunteerRole } from '$lib/types';
+import { hashPassword, verifyPassword } from '$lib/server/password';
+import type {
+	ChatMemberProfile,
+	Group,
+	Note,
+	Task,
+	TaskStatus,
+	TaskWithNotes,
+	Volunteer
+} from '$lib/types';
 import { isAdmin as isAdminRole } from '$lib/types';
 
 export class ServiceError extends Error {
@@ -14,7 +32,13 @@ export class ServiceError extends Error {
 			| 'not_assignee'
 			| 'forbidden'
 			| 'volunteer_not_found'
-			| 'invalid_role',
+			| 'invalid_role'
+			| 'account_disabled'
+			| 'invalid_credentials'
+			| 'invalid_password'
+			| 'email_taken'
+			| 'already_linked'
+			| 'group_not_found',
 		message: string
 	) {
 		super(message);
@@ -24,6 +48,9 @@ export class ServiceError extends Error {
 function toDate(value: Date | string): Date {
 	return value instanceof Date ? value : new Date(value);
 }
+
+// A parseable scrypt hash that never matches: salt 16 B (24 b64) + key 32 B (44 b64).
+const DUMMY_HASH = 'scrypt$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 
 function toNullableDate(value: Date | string | null): string | null {
 	return value ? toDate(value).toISOString() : null;
@@ -56,13 +83,41 @@ function toNote(row: typeof notes.$inferSelect): Note {
 
 function toVolunteer(row: typeof volunteers.$inferSelect): Volunteer {
 	return {
+		id: row.id,
 		telegramId: row.telegramId,
 		firstName: row.firstName,
 		lastName: row.lastName,
 		username: row.username,
+		email: row.email,
 		role: row.role,
 		points: row.points,
+		active: row.active,
+		mustSetPassword: row.mustSetPassword,
+		hasPassword: row.passwordHash !== null,
 		createdAt: toDate(row.createdAt).toISOString()
+	};
+}
+
+function toGroup(row: typeof groups.$inferSelect): Group {
+	return {
+		id: row.id,
+		chatId: row.chatId,
+		title: row.title,
+		department: row.department,
+		defaultTags: row.defaultTags,
+		createdAt: toDate(row.createdAt).toISOString()
+	};
+}
+
+function toChatMember(row: typeof chatMembers.$inferSelect): ChatMemberProfile {
+	return {
+		chatId: row.chatId,
+		userId: row.userId,
+		firstName: row.firstName,
+		lastName: row.lastName,
+		username: row.username,
+		status: row.status,
+		updatedAt: toDate(row.updatedAt).toISOString()
 	};
 }
 
@@ -71,7 +126,7 @@ export class TaskService {
 
 	// --- volunteers ---
 
-	/** Inserts the volunteer if missing, refreshing profile fields otherwise. Never touches role or points. */
+	/** Inserts the volunteer if missing (keyed by Telegram id), refreshing names otherwise. */
 	async upsertVolunteer(profile: {
 		telegramId: number;
 		firstName?: string | null;
@@ -99,6 +154,66 @@ export class TaskService {
 		return toVolunteer(row);
 	}
 
+	/**
+	 * Telegram login path: finds the account by Telegram id, creating one on
+	 * first contact (trust model). Rejects disabled accounts.
+	 */
+	async findOrCreateByTelegram(profile: {
+		telegramId: number;
+		firstName?: string | null;
+		lastName?: string | null;
+		username?: string | null;
+	}): Promise<Volunteer> {
+		const volunteer = await this.upsertVolunteer(profile);
+		if (!volunteer.active)
+			throw new ServiceError('account_disabled', 'Contul tău a fost dezactivat');
+		return volunteer;
+	}
+
+	async getVolunteer(id: number): Promise<Volunteer | null> {
+		const [row] = await this.db.select().from(volunteers).where(eq(volunteers.id, id));
+		return row ? toVolunteer(row) : null;
+	}
+
+	async getVolunteerByTelegramId(telegramId: number): Promise<Volunteer | null> {
+		const [row] = await this.db
+			.select()
+			.from(volunteers)
+			.where(eq(volunteers.telegramId, telegramId));
+		return row ? toVolunteer(row) : null;
+	}
+
+	/** Looks up an account by email or Telegram username (case-insensitive). */
+	async getVolunteerByIdentifier(identifier: string): Promise<Volunteer | null> {
+		const needle = sql`lower(${identifier})`;
+		const [byEmail] = await this.db
+			.select()
+			.from(volunteers)
+			.where(sql`lower(${volunteers.email}) = ${needle}`)
+			.limit(1);
+		if (byEmail) return toVolunteer(byEmail);
+		const [byUsername] = await this.db
+			.select()
+			.from(volunteers)
+			.where(sql`lower(${volunteers.username}) = ${needle}`)
+			.limit(1);
+		return byUsername ? toVolunteer(byUsername) : null;
+	}
+
+	async getVolunteerByEmail(email: string): Promise<Volunteer | null> {
+		const [row] = await this.db
+			.select()
+			.from(volunteers)
+			.where(sql`lower(${volunteers.email}) = lower(${email})`)
+			.limit(1);
+		return row ? toVolunteer(row) : null;
+	}
+
+	async listVolunteers(): Promise<Volunteer[]> {
+		const rows = await this.db.select().from(volunteers).orderBy(volunteers.id);
+		return rows.map(toVolunteer);
+	}
+
 	/** Idempotent startup bootstrap: ensures the configured owner exists with the owner role. */
 	async bootstrapOwner(telegramId: number): Promise<void> {
 		await this.upsertVolunteer({ telegramId });
@@ -108,33 +223,15 @@ export class TaskService {
 			.where(and(eq(volunteers.telegramId, telegramId), ne(volunteers.role, 'owner')));
 	}
 
-	async getVolunteer(telegramId: number): Promise<Volunteer | null> {
-		const [row] = await this.db
-			.select()
-			.from(volunteers)
-			.where(eq(volunteers.telegramId, telegramId));
-		return row ? toVolunteer(row) : null;
-	}
-
-	async listVolunteers(): Promise<Volunteer[]> {
-		const rows = await this.db.select().from(volunteers).orderBy(volunteers.telegramId);
-		return rows.map(toVolunteer);
-	}
-
-	/**
-	 * Role changes: owner may set anyone to anything; admins may only
-	 * promote volunteers to admin or demote admins to volunteer, and can
-	 * never touch owners (including themselves).
-	 */
 	async setRole(targetId: number, role: VolunteerRole, actorId: number): Promise<Volunteer> {
 		const actor = await this.getVolunteer(actorId);
 		if (!actor || !isAdminRole(actor.role))
 			throw new ServiceError('forbidden', 'Doar administratorii pot schimba rolurile');
 
+		const target = await this.getVolunteer(targetId);
+		if (!target) throw new ServiceError('volunteer_not_found', `Voluntarul ${targetId} nu există`);
+
 		if (actor.role !== 'owner') {
-			const target = await this.getVolunteer(targetId);
-			if (!target)
-				throw new ServiceError('volunteer_not_found', `Voluntarul ${targetId} nu există`);
 			if (target.role === 'owner')
 				throw new ServiceError('forbidden', 'Un administrator nu poate modifica un proprietar');
 			const legal =
@@ -151,7 +248,7 @@ export class TaskService {
 			const [remainingOwner] = await this.db
 				.select({ count: sql<number>`count(*)` })
 				.from(volunteers)
-				.where(and(eq(volunteers.role, 'owner'), ne(volunteers.telegramId, targetId)));
+				.where(and(eq(volunteers.role, 'owner'), ne(volunteers.id, targetId)));
 			if (remainingOwner.count === 0)
 				throw new ServiceError('forbidden', 'Nu poți retrograda ultimul proprietar');
 		}
@@ -159,9 +256,141 @@ export class TaskService {
 		const [row] = await this.db
 			.update(volunteers)
 			.set({ role })
-			.where(eq(volunteers.telegramId, targetId))
+			.where(eq(volunteers.id, targetId))
 			.returning();
-		if (!row) throw new ServiceError('volunteer_not_found', `Voluntarul ${targetId} nu există`);
+		return toVolunteer(row);
+	}
+
+	// --- accounts ---
+
+	/**
+	 * Admin-created account (WP-style): generates a temporary password the
+	 * admin relays to the member. The member must change it on first login.
+	 */
+	async createAccount(input: {
+		email: string;
+		firstName?: string | null;
+		lastName?: string | null;
+		role?: VolunteerRole;
+	}): Promise<{ volunteer: Volunteer; tempPassword: string }> {
+		const email = input.email.trim().toLowerCase();
+		if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+			throw new ServiceError('invalid_password', 'Adresă de email invalidă');
+		if (await this.getVolunteerByEmail(email))
+			throw new ServiceError('email_taken', 'Există deja un cont cu acest email');
+
+		const tempPassword = randomBytes(6).toString('base64url').slice(0, 10);
+		const [row] = await this.db
+			.insert(volunteers)
+			.values({
+				email,
+				firstName: input.firstName ?? null,
+				lastName: input.lastName ?? null,
+				passwordHash: await hashPassword(tempPassword),
+				mustSetPassword: true,
+				role: input.role ?? 'volunteer'
+			})
+			.returning();
+		return { volunteer: toVolunteer(row), tempPassword };
+	}
+
+	/** Email/username + password login. */
+	async verifyLogin(identifier: string, password: string): Promise<Volunteer> {
+		const needle = sql`lower(${identifier.trim()})`;
+		const [byEmail] = await this.db
+			.select()
+			.from(volunteers)
+			.where(sql`lower(${volunteers.email}) = ${needle}`)
+			.limit(1);
+		const [byUsername] = byEmail
+			? []
+			: await this.db
+					.select()
+					.from(volunteers)
+					.where(sql`lower(${volunteers.username}) = ${needle}`)
+					.limit(1);
+		const row = byEmail ?? byUsername;
+
+		if (!row || !row.passwordHash) {
+			// Burn comparable time so missing accounts are indistinguishable.
+			await verifyPassword(password, DUMMY_HASH).catch(() => {});
+			throw new ServiceError('invalid_credentials', 'Utilizator sau parolă incorecte');
+		}
+		if (!(await verifyPassword(password, row.passwordHash)))
+			throw new ServiceError('invalid_credentials', 'Utilizator sau parolă incorecte');
+		if (!row.active) throw new ServiceError('account_disabled', 'Contul tău a fost dezactivat');
+		return toVolunteer(row);
+	}
+
+	/**
+	 * Changes the password. The current password is required when one is set;
+	 * accounts without a password (Telegram-only) can set one freely.
+	 */
+	async setPassword(
+		volunteerId: number,
+		newPassword: string,
+		currentPassword?: string
+	): Promise<void> {
+		if (newPassword.length < 8)
+			throw new ServiceError('invalid_password', 'Parola trebuie să aibă cel puțin 8 caractere');
+
+		const [row] = await this.db.select().from(volunteers).where(eq(volunteers.id, volunteerId));
+		if (!row) throw new ServiceError('volunteer_not_found', `Voluntarul ${volunteerId} nu există`);
+
+		if (row.passwordHash) {
+			if (!currentPassword || !(await verifyPassword(currentPassword, row.passwordHash)))
+				throw new ServiceError('invalid_password', 'Parola curentă este incorectă');
+		}
+
+		await this.db
+			.update(volunteers)
+			.set({ passwordHash: await hashPassword(newPassword), mustSetPassword: false })
+			.where(eq(volunteers.id, volunteerId));
+	}
+
+	/** Binds a (unclaimed) Telegram id to the authenticated account. */
+	async linkTelegram(volunteerId: number, telegramId: number): Promise<Volunteer> {
+		if (telegramId <= 0) throw new ServiceError('invalid_role', 'Identificator Telegram invalid');
+		const existing = await this.getVolunteerByTelegramId(telegramId);
+		if (existing && existing.id !== volunteerId)
+			throw new ServiceError('already_linked', 'Acest cont Telegram este deja legat de alt cont');
+
+		const [row] = await this.db
+			.update(volunteers)
+			.set({ telegramId })
+			.where(eq(volunteers.id, volunteerId))
+			.returning();
+		return toVolunteer(row);
+	}
+
+	/** Enables/disables an account. Disabling also revokes the user's sessions. */
+	async setActive(id: number, active: boolean, actorId: number): Promise<Volunteer> {
+		const actor = await this.getVolunteer(actorId);
+		if (!actor || !isAdminRole(actor.role))
+			throw new ServiceError('forbidden', 'Doar administratorii pot modifica conturi');
+
+		const target = await this.getVolunteer(id);
+		if (!target) throw new ServiceError('volunteer_not_found', `Contul ${id} nu există`);
+
+		if (actor.role !== 'owner' && target.role === 'owner')
+			throw new ServiceError('forbidden', 'Un administrator nu poate modifica un proprietar');
+
+		if (!active && target.role === 'owner') {
+			const [remainingOwner] = await this.db
+				.select({ count: sql<number>`count(*)` })
+				.from(volunteers)
+				.where(and(eq(volunteers.role, 'owner'), ne(volunteers.id, id)));
+			if (remainingOwner.count === 0)
+				throw new ServiceError('forbidden', 'Nu poți dezactiva ultimul proprietar');
+		}
+
+		const [row] = await this.db
+			.update(volunteers)
+			.set({ active })
+			.where(eq(volunteers.id, id))
+			.returning();
+
+		if (!active) await this.db.delete(sessions).where(eq(sessions.volunteerId, id));
 		return toVolunteer(row);
 	}
 
@@ -220,14 +449,11 @@ export class TaskService {
 		return { ...toTask(row), notes: noteRows.map(toNote) };
 	}
 
-	async acceptTask(id: number, telegramId: number): Promise<Task> {
+	async acceptTask(id: number, volunteerId: number): Promise<Task> {
 		const now = new Date();
-
-		await this.db.insert(volunteers).values({ telegramId, points: 0 }).onConflictDoNothing();
-
 		const updated = await this.db
 			.update(tasks)
-			.set({ status: 'working', assigneeId: telegramId, startedAt: now.toISOString() })
+			.set({ status: 'working', assigneeId: volunteerId, startedAt: now.toISOString() })
 			.where(and(eq(tasks.id, id), eq(tasks.status, 'idle')))
 			.returning();
 
@@ -240,25 +466,23 @@ export class TaskService {
 		return toTask(updated[0]);
 	}
 
-	async finishTask(id: number, telegramId: number): Promise<Task> {
+	async finishTask(id: number, volunteerId: number): Promise<Task> {
 		const now = new Date();
-
 		const result = await this.db.transaction(async (tx) => {
 			const updated = await tx
 				.update(tasks)
 				.set({ status: 'finished', finishedAt: now.toISOString() })
-				.where(and(eq(tasks.id, id), eq(tasks.status, 'working'), eq(tasks.assigneeId, telegramId)))
+				.where(
+					and(eq(tasks.id, id), eq(tasks.status, 'working'), eq(tasks.assigneeId, volunteerId))
+				)
 				.returning();
 
 			if (updated.length === 0) return null;
 
 			await tx
-				.insert(volunteers)
-				.values({ telegramId, points: 0 })
-				.onConflictDoUpdate({
-					target: volunteers.telegramId,
-					set: { points: sql`${volunteers.points} + ${updated[0].points}` }
-				});
+				.update(volunteers)
+				.set({ points: sql`${volunteers.points} + ${updated[0].points}` })
+				.where(eq(volunteers.id, volunteerId));
 
 			return updated[0];
 		});
@@ -274,11 +498,11 @@ export class TaskService {
 		return toTask(result);
 	}
 
-	async getPoints(telegramId: number): Promise<number> {
+	async getPoints(volunteerId: number): Promise<number> {
 		const [row] = await this.db
 			.select({ points: volunteers.points })
 			.from(volunteers)
-			.where(eq(volunteers.telegramId, telegramId));
+			.where(eq(volunteers.id, volunteerId));
 		return row?.points ?? 0;
 	}
 
@@ -331,7 +555,7 @@ export class TaskService {
 		return { token, expiresAt };
 	}
 
-	/** Returns the volunteer for a valid, unexpired session token; null otherwise. */
+	/** Returns the volunteer for a valid, unexpired session; null otherwise. */
 	async resolveSession(token: string): Promise<Volunteer | null> {
 		const tokenHash = hashSessionToken(token);
 		const [row] = await this.db.select().from(sessions).where(eq(sessions.tokenHash, tokenHash));
@@ -341,10 +565,131 @@ export class TaskService {
 			await this.db.delete(sessions).where(eq(sessions.tokenHash, tokenHash));
 			return null;
 		}
-		return this.getVolunteer(row.volunteerId);
+
+		const volunteer = await this.getVolunteer(row.volunteerId);
+		if (!volunteer || !volunteer.active) {
+			await this.db.delete(sessions).where(eq(sessions.tokenHash, tokenHash));
+			return null;
+		}
+		return volunteer;
 	}
 
 	async deleteSession(token: string): Promise<void> {
 		await this.db.delete(sessions).where(eq(sessions.tokenHash, hashSessionToken(token)));
+	}
+
+	// --- groups & roster ---
+
+	/** Registers (or updates) a Telegram group in the DB, keyed by chat id. */
+	async registerGroup(input: { chatId: number; title?: string | null }): Promise<Group> {
+		const [row] = await this.db
+			.insert(groups)
+			.values({ chatId: input.chatId, title: input.title ?? null })
+			.onConflictDoUpdate({
+				target: groups.chatId,
+				set: { title: sql`coalesce(excluded.title, ${groups.title})` }
+			})
+			.returning();
+		return toGroup(row);
+	}
+
+	async listGroups(): Promise<Group[]> {
+		const rows = await this.db.select().from(groups).orderBy(groups.id);
+		return rows.map(toGroup);
+	}
+
+	async getGroupByChatId(chatId: number): Promise<Group | null> {
+		const [row] = await this.db.select().from(groups).where(eq(groups.chatId, chatId));
+		return row ? toGroup(row) : null;
+	}
+
+	async getGroup(id: number): Promise<Group | null> {
+		const [row] = await this.db.select().from(groups).where(eq(groups.id, id));
+		return row ? toGroup(row) : null;
+	}
+
+	async updateGroup(
+		id: number,
+		patch: { department?: string | null; defaultTags?: string | null }
+	): Promise<Group> {
+		const [row] = await this.db
+			.update(groups)
+			.set({
+				department: patch.department === undefined ? undefined : patch.department,
+				defaultTags: patch.defaultTags === undefined ? undefined : patch.defaultTags
+			})
+			.where(eq(groups.id, id))
+			.returning();
+		if (!row) throw new ServiceError('group_not_found', `Grupul ${id} nu există`);
+		return toGroup(row);
+	}
+
+	/** Keeps the roster of a group fresh from any Telegram interaction/event. */
+	async upsertChatMember(input: {
+		chatId: number;
+		userId: number;
+		firstName?: string | null;
+		lastName?: string | null;
+		username?: string | null;
+		status?: string;
+	}): Promise<void> {
+		await this.db
+			.insert(chatMembers)
+			.values({
+				chatId: input.chatId,
+				userId: input.userId,
+				firstName: input.firstName ?? null,
+				lastName: input.lastName ?? null,
+				username: input.username ?? null,
+				status: (input.status ?? 'member') as typeof chatMembers.$inferSelect.status,
+				updatedAt: new Date().toISOString()
+			})
+			.onConflictDoUpdate({
+				target: [chatMembers.chatId, chatMembers.userId],
+				set: {
+					firstName: sql`coalesce(excluded.first_name, ${chatMembers.firstName})`,
+					lastName: sql`coalesce(excluded.last_name, ${chatMembers.lastName})`,
+					username: sql`coalesce(excluded.username, ${chatMembers.username})`,
+					status: sql`excluded.status`,
+					updatedAt: sql`excluded.updated_at`
+				}
+			});
+	}
+
+	async listChatMembers(chatId: number): Promise<ChatMemberProfile[]> {
+		const rows = await this.db
+			.select()
+			.from(chatMembers)
+			.where(eq(chatMembers.chatId, chatId))
+			.orderBy(chatMembers.userId);
+		return rows.map(toChatMember);
+	}
+
+	/**
+	 * Creates volunteer accounts for a group's tracked members who lack one.
+	 * Returns the counts so the caller can report them.
+	 */
+	async syncGroup(chatId: number): Promise<{ created: Volunteer[]; existing: Volunteer[] }> {
+		const members = await this.listChatMembers(chatId);
+		const activeStatuses = new Set(['member', 'administrator', 'creator', 'restricted']);
+
+		const created: Volunteer[] = [];
+		const existing: Volunteer[] = [];
+		for (const member of members) {
+			if (!activeStatuses.has(member.status)) continue;
+			let volunteer = await this.getVolunteerByTelegramId(member.userId);
+			if (!volunteer) {
+				volunteer = await this.upsertVolunteer({
+					telegramId: member.userId,
+					firstName: member.firstName,
+					lastName: member.lastName,
+					username: member.username
+				});
+				created.push(volunteer);
+			} else {
+				existing.push(volunteer);
+			}
+		}
+		return { created, existing };
 	}
 }

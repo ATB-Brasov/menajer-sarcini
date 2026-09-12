@@ -6,6 +6,6 @@ export const POST: RequestHandler = async ({ params, request, locals }) =>
 	handle(async () => {
 		const volunteer = await requireVolunteer(request, locals);
 		const body = await parseBody(request, noteSchema);
-		const note = await getService().addNote(Number(params.id), volunteer.telegramId, body.text);
+		const note = await getService().addNote(Number(params.id), volunteer.id, body.text);
 		return json(note, { status: 201 });
 	});

@@ -24,20 +24,12 @@ export const PATCH: RequestHandler = async ({ params, request, locals }) =>
 					{ status: 403 }
 				);
 			}
-			const task = await getService().updateTask(
-				Number(params.id),
-				volunteer.telegramId,
-				fieldEdits
-			);
+			const task = await getService().updateTask(Number(params.id), volunteer.id, fieldEdits);
 			if (!body.status) return json(task);
 		}
 
 		if (body.status) {
-			const task = await getService().setStatus(
-				Number(params.id),
-				body.status,
-				volunteer.telegramId
-			);
+			const task = await getService().setStatus(Number(params.id), body.status, volunteer.id);
 			return json(task);
 		}
 		return error(400, 'Nimic de actualizat');

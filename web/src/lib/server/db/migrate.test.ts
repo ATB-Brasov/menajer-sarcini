@@ -13,7 +13,15 @@ describe('runMigrations', () => {
 			"SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
 		);
 		const names = tables.rows.map((r) => r.name as string).sort();
-		expect(names).toEqual(['__drizzle_migrations', 'notes', 'sessions', 'tasks', 'volunteers']);
+		expect(names).toEqual([
+			'__drizzle_migrations',
+			'chat_members',
+			'groups',
+			'notes',
+			'sessions',
+			'tasks',
+			'volunteers'
+		]);
 		client.close();
 	});
 });

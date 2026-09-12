@@ -16,7 +16,7 @@ export const POST: RequestHandler = async ({ request, locals }) =>
 		const task = await getService().createTask(
 			body.title,
 			body.points ?? 1,
-			volunteer.telegramId,
+			volunteer.id,
 			body.description || null
 		);
 		return json(task, { status: 201 });

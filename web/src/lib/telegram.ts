@@ -123,6 +123,49 @@ export function haptic(type: 'success' | 'error' | 'warning' = 'success'): void 
 	getWebApp()?.HapticFeedback.notificationOccurred(type);
 }
 
+export interface WidgetUser {
+	id: number;
+	first_name?: string;
+	last_name?: string;
+	username?: string;
+	photo_url?: string;
+	auth_date: number;
+	hash: string;
+}
+
+/**
+ * Mounts the Telegram Login Widget (an iframe injected via script tag, which
+ * posts a signed `telegram-login-<bot>` CustomEvent). Returns a cleanup fn.
+ */
+export function mountTelegramWidget(
+	container: HTMLElement,
+	botUser: string,
+	onAuth: (user: WidgetUser) => void
+): () => void {
+	const name = `telegram-login-${botUser}`;
+	const listener = (e: Event) => onAuth((e as CustomEvent<WidgetUser>).detail as WidgetUser);
+
+	const script = document.createElement('script');
+	script.async = true;
+	script.src = `https://telegram.org/js/telegram-widget.js?22`;
+	script.setAttribute('data-telegram-login', botUser);
+	script.setAttribute('data-size', 'large');
+	script.setAttribute('data-radius', '8');
+	script.setAttribute('data-request-access', 'write');
+	const global = window as unknown as Record<string, unknown>;
+	global[`onTelegramLogin_${botUser}`] = onAuth;
+	script.setAttribute('data-onauth', `onTelegramLogin_${botUser}(user)`);
+
+	window.addEventListener(name, listener);
+	container.appendChild(script);
+
+	return () => {
+		window.removeEventListener(name, listener);
+		delete global[`onTelegramLogin_${botUser}`];
+		script.remove();
+	};
+}
+
 export function mainButton(text: string, onClick: () => void): { remove: () => void } | null {
 	const wa = getWebApp();
 	if (!wa) return null;

@@ -27,6 +27,52 @@ const statusSchema = z.object({
 	deadline: z.string().datetime({ offset: true }).nullable().optional()
 });
 
+const loginSchema = z.object({
+	identifier: z.string().trim().min(1).max(200),
+	password: z.string().min(1).max(200)
+});
+
+const changePasswordSchema = z.object({
+	currentPassword: z.string().min(1).max(200).optional(),
+	newPassword: z.string().min(8).max(200)
+});
+
+const accountSchema = z.object({
+	email: z.string().trim().min(3).max(200),
+	firstName: z.string().trim().min(1).max(100).optional(),
+	lastName: z.string().trim().max(100).optional(),
+	role: z.enum(['owner', 'admin', 'volunteer']).optional()
+});
+
+const activeSchema = z.object({
+	active: z.boolean()
+});
+
+const widgetSchema = z.object({
+	user: z.object({
+		id: z.number().int().positive(),
+		first_name: z.string().optional(),
+		last_name: z.string().optional(),
+		username: z.string().optional(),
+		photo_url: z.string().optional(),
+		auth_date: z.number().int(),
+		hash: z.string()
+	})
+});
+
+const groupSchema = z.object({
+	chatId: z
+		.number()
+		.int()
+		.refine((n) => n !== 0, 'Chat ID trebuie să fie diferit de 0'),
+	title: z.string().trim().min(1).max(200).optional()
+});
+
+const groupPatchSchema = z.object({
+	department: z.string().trim().max(200).nullable().optional(),
+	defaultTags: z.string().trim().max(500).nullable().optional()
+});
+
 export function getService(): TaskService {
 	return new TaskService(createDb());
 }
@@ -34,10 +80,16 @@ export function getService(): TaskService {
 const ERROR_STATUS: Record<ServiceError['code'], number> = {
 	task_not_found: 404,
 	volunteer_not_found: 404,
+	group_not_found: 404,
 	not_assignee: 403,
 	forbidden: 403,
+	account_disabled: 403,
+	invalid_credentials: 401,
+	invalid_password: 400,
 	task_not_idle: 409,
 	task_not_working: 409,
+	email_taken: 409,
+	already_linked: 409,
 	invalid_role: 400
 };
 
@@ -56,14 +108,14 @@ export async function handle(fn: () => Promise<Response>): Promise<Response> {
 /**
  * Resolves the acting volunteer from the session cookie (set by the hook into
  * `locals`), falling back to a `tma` initData header (or the dev header) for
- * stateless callers. Upserts so names stay fresh and the row exists.
+ * stateless callers. Creates/refreshes the account and rejects disabled ones.
  */
 export async function requireVolunteer(request: Request, locals?: App.Locals): Promise<Volunteer> {
 	if (locals?.volunteer) return locals.volunteer;
 
 	const user = getAuthorizedUser(request);
 	if (!user) error(401, 'Neautorizat');
-	return getService().upsertVolunteer({
+	return getService().findOrCreateByTelegram({
 		telegramId: user.id,
 		firstName: user.firstName ?? null,
 		lastName: user.lastName ?? null,
@@ -80,4 +132,16 @@ export async function parseBody<T extends z.ZodType>(
 	return result.data;
 }
 
-export { createSchema, noteSchema, roleSchema, statusSchema };
+export {
+	createSchema,
+	noteSchema,
+	roleSchema,
+	statusSchema,
+	loginSchema,
+	changePasswordSchema,
+	accountSchema,
+	activeSchema,
+	widgetSchema,
+	groupSchema,
+	groupPatchSchema
+};

@@ -21,7 +21,10 @@ export async function setupBotUi(bot: Bot): Promise<void> {
 			description: 'Adaugă o sarcină (admin; răspunde la un mesaj pt. descriere)'
 		},
 		{ command: 'promoveaza', description: 'Fă voluntarul administrator (admin)' },
-		{ command: 'degradeaza', description: 'Retrogradează un administrator (admin)' }
+		{ command: 'degradeaza', description: 'Retrogradează un administrator (admin)' },
+		{ command: 'setgrup', description: 'Înregistrează grupul curent (admin)' },
+		{ command: 'grupe', description: 'Listează grupurile înregistrate' },
+		{ command: 'sync', description: 'Creează conturi pentru membrii grupului (admin)' }
 	]);
 
 	if (webappUrl) {

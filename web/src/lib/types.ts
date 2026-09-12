@@ -16,19 +16,27 @@ export const ROLE_LABELS: Record<VolunteerRole, string> = {
 };
 
 export interface Volunteer {
-	telegramId: number;
+	/** Stable internal account id, independent of any login provider. */
+	id: number;
+	/** Telegram identity (null for web-only accounts). */
+	telegramId: number | null;
 	firstName: string | null;
 	lastName: string | null;
 	username: string | null;
+	email: string | null;
 	role: VolunteerRole;
 	points: number;
+	active: boolean;
+	mustSetPassword: boolean;
+	/** Whether the account has a password set (never the hash itself). */
+	hasPassword: boolean;
 	createdAt: string;
 }
 
-/** Display name for a volunteer, falling back to id. */
-export function volunteerName(v: Pick<Volunteer, 'firstName' | 'lastName' | 'telegramId'>): string {
+/** Display name for a volunteer, falling back to the internal id. */
+export function volunteerName(v: Pick<Volunteer, 'firstName' | 'lastName' | 'id'>): string {
 	const name = [v.firstName, v.lastName].filter(Boolean).join(' ').trim();
-	return name || `#${v.telegramId}`;
+	return name || `#${v.id}`;
 }
 
 /** Admins and owners share elevated permissions. */
@@ -73,4 +81,25 @@ export interface Note {
 
 export interface TaskWithNotes extends Task {
 	notes: Note[];
+}
+
+/** A registered Telegram group with per-group defaults (department, tags). */
+export interface Group {
+	id: number;
+	chatId: number;
+	title: string | null;
+	department: string | null;
+	defaultTags: string | null;
+	createdAt: string;
+}
+
+/** Cached roster entry: a Telegram user who interacted in a registered group. */
+export interface ChatMemberProfile {
+	chatId: number;
+	userId: number;
+	firstName: string | null;
+	lastName: string | null;
+	username: string | null;
+	status: string;
+	updatedAt: string;
 }

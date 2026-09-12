@@ -15,13 +15,13 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	if (!user) error(401, 'Neautorizat');
 
 	const service = getService();
-	const volunteer = await service.upsertVolunteer({
+	const volunteer = await service.findOrCreateByTelegram({
 		telegramId: user.id,
 		firstName: user.firstName ?? null,
 		lastName: user.lastName ?? null,
 		username: user.username ?? null
 	});
-	const { token } = await service.createSession(volunteer.telegramId);
+	const { token } = await service.createSession(volunteer.id);
 	cookies.set(SESSION_COOKIE, token, sessionCookieOptions(!dev));
 	return json(volunteer);
 };

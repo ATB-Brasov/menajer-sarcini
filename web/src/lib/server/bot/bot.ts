@@ -1,6 +1,6 @@
 import { Bot, InlineKeyboard, type Context } from 'grammy';
-import type { TaskWithNotes, Volunteer, VolunteerRole } from '$lib/types';
-import { ROLE_LABELS, volunteerName } from '$lib/types';
+import type { TaskWithNotes, Volunteer } from '$lib/types';
+import { ROLE_LABELS, isAdmin, volunteerName } from '$lib/types';
 import type { TaskService } from '$lib/server/core/services';
 import { ServiceError } from '$lib/server/core/services';
 
@@ -53,7 +53,9 @@ function deriveTitle(text: string): string {
 
 function formatVolunteer(v: Volunteer): string {
 	const handle = v.username ? ` (@${v.username})` : '';
-	return `${volunteerName(v)}${handle} — ${v.telegramId} · ${ROLE_LABELS[v.role]} · ${v.points} puncte`;
+	return `${volunteerName(v)}${handle} — #${v.id} · ${ROLE_LABELS[v.role]}${
+		v.active ? '' : ' (dezactivat)'
+	} · ${v.points} puncte`;
 }
 
 const USAGE_ID = `utilizare: /sarcina «id_sarcină»
@@ -68,17 +70,50 @@ export function createBot(
 ): Bot {
 	const bot = new Bot(token);
 
-	// Keep volunteer profiles fresh on every interaction.
+	/** Resolves the acting volunteer by Telegram id; null for strangers. */
+	const actor = async (ctx: Context): Promise<Volunteer | null> => {
+		if (!ctx.from || ctx.from.is_bot) return null;
+		return service.getVolunteerByTelegramId(ctx.from.id);
+	};
+
+	/** Replies a friendly denial when the sender isn't a known volunteer. */
+	const knownVolunteer = async (ctx: Context): Promise<Volunteer | null> => {
+		const v = await actor(ctx);
+		if (!v)
+			await ctx.reply(
+				'Nu te găsesc în baza de date a voluntarilor. Un administrator trebuie să-ți ' +
+					'creeze contul sau să ruleze /sync în grupul vostru.'
+			);
+		return v;
+	};
+
+	/** Admin/owner gate shared by management commands. */
+	const requireAdmin = async (ctx: Context): Promise<Volunteer | null> => {
+		const v = await knownVolunteer(ctx);
+		if (v && !isAdmin(v.role)) await ctx.reply('Această comandă e doar pentru administratori.');
+		return v && isAdmin(v.role) ? v : null;
+	};
+
+	// Group roster tracking: members of registered groups are remembered so
+	// /sync can create accounts for them.
 	bot.use(async (ctx, next) => {
-		if (ctx.from && !ctx.from.is_bot) {
-			await service.upsertVolunteer({
-				telegramId: ctx.from.id,
-				firstName: ctx.from.first_name,
-				lastName: ctx.from.last_name,
-				username: ctx.from.username
-			});
-		}
 		await next();
+		if (
+			ctx.chat &&
+			(ctx.chat.type === 'group' || ctx.chat.type === 'supergroup') &&
+			ctx.from &&
+			!ctx.from.is_bot
+		) {
+			if (await service.getGroupByChatId(ctx.chat.id)) {
+				await service.upsertChatMember({
+					chatId: ctx.chat.id,
+					userId: ctx.from.id,
+					firstName: ctx.from.first_name,
+					lastName: ctx.from.last_name,
+					username: ctx.from.username
+				});
+			}
+		}
 	});
 
 	bot.command('start', (ctx) =>
@@ -102,7 +137,8 @@ export function createBot(
 				appLine +
 				'Descrierea fiecărei comenzi o găsești în meniul de comenzi al botului.\n' +
 				'Doar pentru administratori: /sarcina_noua «titlu» (sau răspunde la un ' +
-				'mesaj cu /sarcina_noua ca să devină descrierea sarcinii), /promoveaza «id», /degradeaza «id»'
+				'mesaj cu /sarcina_noua ca să devină descrierea sarcinii), /promoveaza «id», ' +
+				'/degradeaza «id», /setgrup (în grup), /sync (în grup)'
 		);
 	});
 
@@ -164,7 +200,8 @@ export function createBot(
 	};
 
 	bot.command('sarcina_noua', async (ctx) => {
-		if (!ctx.from) return;
+		const admin = await requireAdmin(ctx);
+		if (!admin) return;
 
 		// Replying to a message uses it as the task description and
 		// derives a short title from its first ~50 characters.
@@ -186,7 +223,7 @@ export function createBot(
 		}
 
 		try {
-			const task = await service.createTask(title, 1, ctx.from.id, description);
+			const task = await service.createTask(title, 1, admin.id, description);
 			const keyboard = editButton(task.id, ctx.chat?.type === 'private');
 			await ctx.reply(
 				`Am adăugat sarcină cu titlul: «${esc(task.title)}» (#${task.id})` +
@@ -206,6 +243,7 @@ export function createBot(
 	});
 
 	bot.command('sarcini', async (ctx) => {
+		if (!(await knownVolunteer(ctx))) return;
 		const tasks = await service.listTasks();
 		if (tasks.length === 0) {
 			await ctx.reply('Nu există sarcini. Adaugă una cu /sarcina_noua «titlu»');
@@ -216,6 +254,7 @@ export function createBot(
 	});
 
 	bot.command('sarcina', async (ctx) => {
+		if (!(await knownVolunteer(ctx))) return;
 		const id = parseId(ctx.match);
 		if (id === null) {
 			await ctx.reply(
@@ -227,14 +266,15 @@ export function createBot(
 	});
 
 	bot.command('accept_sarcina', async (ctx) => {
-		if (!ctx.from) return;
+		const v = await knownVolunteer(ctx);
+		if (!v) return;
 		const id = parseId(ctx.match);
 		if (id === null) {
 			await ctx.reply(USAGE_ID);
 			return;
 		}
 		try {
-			const task = await service.acceptTask(id, ctx.from.id);
+			const task = await service.acceptTask(id, v.id);
 			await ctx.reply(formatTask({ ...task, notes: [] }), { parse_mode: 'HTML' });
 		} catch (e) {
 			if (e instanceof ServiceError) {
@@ -246,15 +286,16 @@ export function createBot(
 	});
 
 	bot.command('sarcina_gata', async (ctx) => {
-		if (!ctx.from) return;
+		const v = await knownVolunteer(ctx);
+		if (!v) return;
 		const id = parseId(ctx.match);
 		if (id === null) {
 			await ctx.reply(USAGE_ID);
 			return;
 		}
 		try {
-			const task = await service.finishTask(id, ctx.from.id);
-			const points = await service.getPoints(ctx.from.id);
+			const task = await service.finishTask(id, v.id);
+			const points = await service.getPoints(v.id);
 			await ctx.reply(`Bravo! Sarcina #${task.id} e terminată.\nAi acum ${points} puncte.`);
 		} catch (e) {
 			if (e instanceof ServiceError) {
@@ -270,6 +311,7 @@ export function createBot(
 	);
 
 	bot.command('voluntari', async (ctx) => {
+		if (!(await knownVolunteer(ctx))) return;
 		const volunteers = await service.listVolunteers();
 		if (volunteers.length === 0) {
 			await ctx.reply('Nu există voluntari încă.');
@@ -279,9 +321,10 @@ export function createBot(
 		await ctx.reply(`Voluntari:\n\n${lines}`, { parse_mode: 'HTML' });
 	});
 
-	const roleCommand = (command: 'promoveaza' | 'degradeaza', role: VolunteerRole) =>
+	const roleCommand = (command: 'promoveaza' | 'degradeaza', role: Volunteer['role']) =>
 		bot.command(command, async (ctx) => {
-			if (!ctx.from) return;
+			const admin = await requireAdmin(ctx);
+			if (!admin) return;
 			const id = parseId(ctx.match);
 			if (id === null) {
 				await ctx.reply(
@@ -290,7 +333,7 @@ export function createBot(
 				return;
 			}
 			try {
-				const volunteer = await service.setRole(id, role, ctx.from.id);
+				const volunteer = await service.setRole(id, role, admin.id);
 				await ctx.reply(`Am actualizat rolul: ${esc(formatVolunteer(volunteer))}`, {
 					parse_mode: 'HTML'
 				});
@@ -306,8 +349,94 @@ export function createBot(
 	roleCommand('promoveaza', 'admin');
 	roleCommand('degradeaza', 'volunteer');
 
+	/** Registers the current chat as a managed group (admin only). */
+	bot.command('setgrup', async (ctx) => {
+		const admin = await requireAdmin(ctx);
+		if (!admin) return;
+		if (ctx.chat?.type !== 'group' && ctx.chat?.type !== 'supergroup') {
+			await ctx.reply('Folosește /setgrup într-un grup.');
+			return;
+		}
+		const title =
+			(ctx.chat.type === 'supergroup' && 'title' in ctx.chat ? ctx.chat.title : null) ?? null;
+		const group = await service.registerGroup({ chatId: ctx.chat.id, title });
+		await ctx.reply(
+			`Grupul «${esc(group.title ?? `#${ctx.chat.id}`)}» a fost înregistrat (#${group.id}).\n` +
+				'Acum pot urmări cine interacționează aici. Rulează /sync ca să creezi conturi pentru membri.',
+			{ parse_mode: 'HTML' }
+		);
+	});
+
+	/** Lists managed groups with their defaults and roster size. */
+	bot.command('grupe', async (ctx) => {
+		if (!(await knownVolunteer(ctx))) return;
+		const registered = await service.listGroups();
+		if (registered.length === 0) {
+			await ctx.reply(
+				'Niciun grup înregistrat încă. Un administrator poate rula /setgrup într-un grup.'
+			);
+			return;
+		}
+		const lines = await Promise.all(
+			registered.map(async (g) => {
+				const members = await service.listChatMembers(g.chatId);
+				const department = g.department ? ` · departament: ${esc(g.department)}` : '';
+				const tags = g.defaultTags ? ` · taguri: ${esc(g.defaultTags)}` : '';
+				return `• «${esc(g.title ?? `#${g.chatId}`)}» (#${g.id}) — ${members.length} membri urmăriți${department}${tags}`;
+			})
+		);
+		await ctx.reply(`Grupuri:\n\n${lines.join('\n')}`, { parse_mode: 'HTML' });
+	});
+
+	/**
+	 * Creates volunteer accounts for a registered group's members (admin only).
+	 * Rosters come from tracked interactions + current chat administrators.
+	 */
+	bot.command('sync', async (ctx) => {
+		const admin = await requireAdmin(ctx);
+		if (!admin) return;
+		if (ctx.chat?.type !== 'group' && ctx.chat?.type !== 'supergroup') {
+			await ctx.reply('Folosește /sync într-un grup.');
+			return;
+		}
+
+		const registered = await service.getGroupByChatId(ctx.chat.id);
+		if (!registered) {
+			await ctx.reply('Grupul nu e înregistrat. Rulează întâi /setgrup.');
+			return;
+		}
+
+		// Pull current admins so they're always in the roster.
+		try {
+			const admins = await ctx.api.getChatAdministrators(ctx.chat.id);
+			for (const m of admins) {
+				if (m.user.is_bot) continue;
+				await service.upsertChatMember({
+					chatId: ctx.chat.id,
+					userId: m.user.id,
+					firstName: m.user.first_name,
+					lastName: m.user.last_name,
+					username: m.user.username,
+					status: m.status
+				});
+			}
+		} catch {
+			await ctx.reply(
+				'Nu am putut citi lista de administratori (verifică permisiunile botului). ' +
+					'Continui cu membrii observați din conversații.'
+			);
+		}
+
+		const result = await service.syncGroup(ctx.chat.id);
+		const summary = `Sincronizare grup «${esc(registered.title ?? `#${ctx.chat.id}`)}»:
+• ${result.created.length} conturi noi create
+• ${result.existing.length} conturi deja existente`;
+		await ctx.reply(summary, { parse_mode: 'HTML' });
+	});
+
 	// /sarcina_<id> shortcut messages
 	bot.hears(/^\/sarcina_(\d+)(@\S+)?$/, async (ctx) => {
+		if (!(await knownVolunteer(ctx))) return;
 		await replyTask(ctx, service, Number(ctx.match[1]));
 	});
 

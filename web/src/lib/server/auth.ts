@@ -1,3 +1,4 @@
+import { createHmac, createHash } from 'node:crypto';
 import { validate, parse, type InitData } from '@telegram-apps/init-data-node';
 import { env } from '$env/dynamic/private';
 import { dev } from '$app/environment';
@@ -44,4 +45,46 @@ export function getAuthorizedUser(request: Request): TelegramUser | null {
 	}
 
 	return null;
+}
+
+export interface WidgetUser {
+	id: number;
+	first_name?: string;
+	last_name?: string;
+	username?: string;
+	photo_url?: string;
+	auth_date: number;
+	hash: string;
+}
+
+/**
+ * Validates a Telegram Login Widget callback. The widget signs `key=value`
+ * pairs (sorted by key, joined by newline) with HMAC-SHA256 using
+ * `SHA256(bot_token)` as the key. Also rejects callbacks older than a day.
+ */
+export function validateWidgetLogin(user: WidgetUser, botToken: string): boolean {
+	const secret = createHash('sha256').update(botToken).digest();
+	const fields: Record<string, string> = {
+		id: String(user.id),
+		auth_date: String(user.auth_date)
+	};
+	if (user.first_name) fields.first_name = user.first_name;
+	if (user.last_name) fields.last_name = user.last_name;
+	if (user.username) fields.username = user.username;
+	if (user.photo_url) fields.photo_url = user.photo_url;
+
+	const dataCheckString = Object.keys(fields)
+		.sort()
+		.map((k) => `${k}=${fields[k]}`)
+		.join('\n');
+
+	const expected = createHmac('sha256', secret).update(dataCheckString).digest('hex');
+	const supplied = user.hash;
+
+	const a = Buffer.from(expected, 'hex');
+	const b = Buffer.from(supplied, 'hex');
+	if (a.length !== b.length || a.length === 0) return false;
+	if (!a.equals(b)) return false;
+
+	return Math.abs(Date.now() / 1000 - user.auth_date) < 86400;
 }
