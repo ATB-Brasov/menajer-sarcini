@@ -49,38 +49,53 @@
 	load();
 </script>
 
-<a class="back" href={resolve('/')}>← înapoi</a>
-<h1>Voluntari</h1>
+<a class="text-tg-link inline-block pb-1 no-underline" href={resolve('/')}>← înapoi</a>
+
+<h1 class="pt-2 pb-3 text-xl font-bold">Voluntari</h1>
 
 {#if error}
-	<p class="error">{error}</p>
+	<p class="text-danger">{error}</p>
 {/if}
 
 {#if loading}
-	<p class="muted">Se încarcă…</p>
+	<p class="text-hint">Se încarcă…</p>
 {:else if volunteers.length === 0}
-	<p class="muted">Nu există voluntari încă.</p>
+	<p class="text-hint">Nu există voluntari încă.</p>
 {:else}
 	<ul>
 		{#each volunteers as v (v.telegramId)}
 			{@const name = volunteerName(v)}
 			{@const handle = v.username ? `@${v.username}` : `#${v.telegramId}`}
-			<li>
-				<div class="who">
+			<li class="border-tg-separator flex flex-wrap items-center gap-x-2 gap-y-1 border-b py-3">
+				<div class="min-w-32 flex-1">
 					<strong>{name}</strong>
-					<span class="muted handle">{handle}</span>
+					<span class="text-hint block text-xs">{handle}</span>
 				</div>
-				<span class="role {v.role}">{ROLE_LABELS[v.role]}</span>
-				<span class="pts muted">{v.points} pts</span>
+				<span
+					class="text-sm {v.role === 'owner'
+						? 'text-tg-accent font-semibold'
+						: v.role === 'admin'
+							? 'text-tg-link'
+							: 'text-hint'}">{ROLE_LABELS[v.role]}</span
+				>
+				<span class="text-hint w-14 text-right text-xs">{v.points} pts</span>
 
 				{#if canManage && v.telegramId !== me?.telegramId}
-					<div class="controls">
+					<div class="flex w-full gap-2 pt-1">
 						{#if v.role === 'volunteer'}
-							<button onclick={() => setRole(v, 'admin')} disabled={busyId !== null}>
+							<button
+								class="bg-tg-secondary text-tg-text text-xs"
+								onclick={() => setRole(v, 'admin')}
+								disabled={busyId !== null}
+							>
 								Promovează
 							</button>
 						{:else if v.role === 'admin'}
-							<button onclick={() => setRole(v, 'volunteer')} disabled={busyId !== null}>
+							<button
+								class="bg-tg-secondary text-tg-danger text-xs"
+								onclick={() => setRole(v, 'volunteer')}
+								disabled={busyId !== null}
+							>
 								Retrogradează
 							</button>
 						{/if}
@@ -90,41 +105,3 @@
 		{/each}
 	</ul>
 {/if}
-
-<style>
-	h1 {
-		font-size: 1.3rem;
-	}
-	.back {
-		display: inline-block;
-		margin-bottom: 0.5rem;
-		text-decoration: none;
-	}
-	ul {
-		list-style: none;
-		padding: 0;
-	}
-	li {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		padding: 0.6rem 0;
-		border-bottom: 1px solid var(--tg-separator);
-		flex-wrap: wrap;
-	}
-	.who {
-		flex: 1;
-		min-width: 8rem;
-	}
-	.handle {
-		font-size: 0.8rem;
-		display: block;
-	}
-	.pts {
-		font-size: 0.85rem;
-	}
-	.controls button {
-		font-size: 0.8rem;
-		padding: 0.3rem 0.6rem;
-	}
-</style>

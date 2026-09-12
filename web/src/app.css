@@ -1,5 +1,28 @@
+@import 'tailwindcss';
+
+/*
+ * Telegram themeParams are published as CSS custom properties at runtime
+ * (see $lib/telegram.ts). Mapping them with @theme inline makes Tailwind
+ * utilities like bg-tg-bg / text-tg-hint follow the client theme live.
+ * The values below are light-theme fallbacks for a plain browser.
+ */
+@theme inline {
+	--color-tg-bg: var(--tg-bg);
+	--color-tg-secondary: var(--tg-secondary-bg);
+	--color-tg-section: var(--tg-section-bg);
+	--color-tg-text: var(--tg-text);
+	--color-tg-hint: var(--tg-hint);
+	--color-tg-link: var(--tg-link);
+	--color-tg-accent: var(--tg-accent);
+	--color-tg-button: var(--tg-button);
+	--color-tg-button-text: var(--tg-button-text);
+	--color-tg-header: var(--tg-header-bg);
+	--color-tg-separator: var(--tg-separator);
+	--color-tg-danger: #ff453a;
+	--color-tg-success: #34c759;
+}
+
 :root {
-	/* Fallbacks for a plain browser; overridden by Telegram themeParams at runtime */
 	--tg-bg: #ffffff;
 	--tg-secondary-bg: #f2f2f2;
 	--tg-section-bg: #ffffff;
@@ -14,56 +37,61 @@
 	--tg-section-header-text: #8e8e93;
 }
 
-html,
-body {
-	background: var(--tg-bg);
-	color: var(--tg-text);
-	margin: 0;
-	padding: 0;
-	font-family:
-		-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif,
-		'Apple Color Emoji', 'Segoe UI Emoji';
-	-webkit-font-smoothing: antialiased;
+@layer base {
+	html,
+	body {
+		background: var(--tg-bg);
+		color: var(--tg-text);
+		margin: 0;
+		padding: 0;
+		font-family:
+			-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif,
+			'Apple Color Emoji', 'Segoe UI Emoji';
+		-webkit-font-smoothing: antialiased;
+	}
+
+	a {
+		color: var(--tg-link);
+	}
+
+	input,
+	textarea {
+		background: var(--tg-section-bg);
+		color: var(--tg-text);
+		border: 1px solid var(--tg-separator);
+		border-radius: 8px;
+		padding: 0.55rem 0.75rem;
+		font-size: 1rem;
+	}
+
+	input::placeholder,
+	textarea::placeholder {
+		color: var(--tg-hint);
+	}
+
+	input:focus,
+	textarea:focus {
+		outline: none;
+		border-color: var(--tg-accent);
+	}
+
+	button {
+		background: var(--tg-button);
+		color: var(--tg-button-text);
+		border: none;
+		border-radius: 8px;
+		padding: 0.55rem 1.1rem;
+		font-size: 1rem;
+		cursor: pointer;
+	}
+
+	button:disabled {
+		opacity: 0.5;
+		cursor: default;
+	}
 }
 
-a {
-	color: var(--tg-link);
-}
-
-input {
-	background: var(--tg-section-bg);
-	color: var(--tg-text);
-	border: 1px solid var(--tg-separator);
-	border-radius: 8px;
-	padding: 0.55rem 0.75rem;
-	font-size: 1rem;
-}
-
-input::placeholder {
-	color: var(--tg-hint);
-}
-
-input:focus {
-	outline: none;
-	border-color: var(--tg-accent);
-}
-
-button {
-	background: var(--tg-button);
-	color: var(--tg-button-text);
-	border: none;
-	border-radius: 8px;
-	padding: 0.55rem 1.1rem;
-	font-size: 1rem;
-	cursor: pointer;
-}
-
-button:disabled {
-	opacity: 0.5;
-	cursor: default;
-}
-
-.badge {
+@utility badge {
 	font-size: 0.8rem;
 	padding: 0.15rem 0.55rem;
 	border-radius: 999px;
@@ -71,22 +99,22 @@ button:disabled {
 	color: var(--tg-text);
 }
 
-.badge.working {
+@utility badge-working {
 	background: color-mix(in srgb, var(--tg-accent) 22%, var(--tg-bg));
 }
 
-.badge.finished {
-	background: color-mix(in srgb, #34c759 25%, var(--tg-bg));
+@utility badge-finished {
+	background: color-mix(in srgb, var(--color-tg-success) 25%, var(--tg-bg));
 }
 
-.badge.canceled {
-	background: color-mix(in srgb, #ff3b30 25%, var(--tg-bg));
+@utility badge-canceled {
+	background: color-mix(in srgb, var(--color-tg-danger) 25%, var(--tg-bg));
 }
 
-.error {
-	color: #ff453a;
+@utility text-danger {
+	color: var(--color-tg-danger);
 }
 
-.muted {
+@utility text-hint {
 	color: var(--tg-hint);
 }

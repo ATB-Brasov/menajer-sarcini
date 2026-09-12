@@ -5,6 +5,7 @@
 		STATUS_LABELS,
 		volunteerName,
 		isAdmin,
+		formatDate,
 		type TaskWithNotes,
 		type Volunteer
 	} from '$lib/api';
@@ -109,197 +110,127 @@
 		.catch(() => {});
 </script>
 
-<a class="back" href={resolve('/')}>← înapoi</a>
+<a class="text-tg-link inline-block pb-1 no-underline" href={resolve('/')}>← înapoi</a>
 
 {#if !task}
 	<p>Sarcina nu există.</p>
 {:else if editing}
-	<h1>Editează sarcina #{task.id}</h1>
-	<form class="edit" onsubmit={(e) => e.preventDefault()}>
-		<label>
+	<h1 class="pt-2 pb-3 text-xl font-bold">Editează sarcina #{task.id}</h1>
+	<form class="flex flex-col gap-3" onsubmit={(e) => e.preventDefault()}>
+		<label class="text-hint flex flex-col gap-1 text-sm">
 			Titlu
-			<input type="text" bind:value={editTitle} maxlength={200} required />
+			<input class="text-base" type="text" bind:value={editTitle} maxlength={200} required />
 		</label>
-		<label>
+		<label class="text-hint flex flex-col gap-1 text-sm">
 			Descriere
-			<textarea bind:value={editDescription} rows={5} maxlength={4000}></textarea>
+			<textarea class="text-base" bind:value={editDescription} rows={5} maxlength={4000}></textarea>
 		</label>
-		<label>
+		<label class="text-hint flex flex-col gap-1 text-sm">
 			Puncte
-			<input type="number" bind:value={editPoints} min={1} max={1000} />
+			<input class="text-base" type="number" bind:value={editPoints} min={1} max={1000} />
 		</label>
-		<label>
+		<label class="text-hint flex flex-col gap-1 text-sm">
 			Termen
-			<input type="datetime-local" bind:value={editDeadline} />
+			<input class="text-base" type="datetime-local" bind:value={editDeadline} />
 		</label>
 		{#if error}
-			<p class="error">{error}</p>
+			<p class="text-danger">{error}</p>
 		{/if}
-		<div class="edit-actions">
-			<button type="button" class="action secondary" onclick={() => (editing = false)}>
+		<div class="flex gap-2">
+			<button
+				type="button"
+				class="flex-1 bg-tg-secondary text-tg-danger"
+				onclick={() => (editing = false)}
+			>
 				Renunță
 			</button>
-			<button type="button" class="action" onclick={saveEdit} disabled={busy || !editTitle.trim()}>
+			<button type="button" class="flex-1" onclick={saveEdit} disabled={busy || !editTitle.trim()}>
 				Salvează
 			</button>
 		</div>
 	</form>
 {:else}
-	<h1>#{task.id} {task.title}</h1>
+	<h1 class="pt-2 pb-1 text-xl font-bold">#{task.id} {task.title}</h1>
 
-	<p>
-		<span class="badge {task.status}">{STATUS_LABELS[task.status]}</span>
-		<span class="pts muted">{task.points} puncte</span>
+	<p class="pb-2 text-sm">
+		<span
+			class="badge {task.status === 'working'
+				? 'badge-working'
+				: task.status === 'finished'
+					? 'badge-finished'
+					: task.status === 'canceled'
+						? 'badge-canceled'
+						: ''}">{STATUS_LABELS[task.status]}</span
+		>
+		<span class="text-hint">· {task.points} puncte</span>
 		{#if canEdit}
-			· <button class="linklike" onclick={startEdit}>editează</button>
+			· <button class="text-tg-link bg-transparent p-0 text-sm" onclick={startEdit}>editează</button
+			>
 		{/if}
 	</p>
 
 	{#if task.description}
-		<p class="description">{task.description}</p>
+		<p class="bg-tg-section mb-3 rounded-lg p-3 whitespace-pre-wrap">{task.description}</p>
 	{/if}
 
-	<dl>
-		<dt class="muted">Responsabil</dt>
+	<dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 pb-3 text-sm">
+		<dt class="text-hint">Responsabil</dt>
 		<dd>{displayName(task.assigneeId)}</dd>
-		<dt class="muted">Termen</dt>
-		<dd>{task.deadline ?? '—'}</dd>
-		<dt class="muted">Început</dt>
-		<dd>{task.startedAt ?? '—'}</dd>
-		<dt class="muted">Sfîrșit</dt>
-		<dd>{task.finishedAt ?? '—'}</dd>
+		<dt class="text-hint">Termen</dt>
+		<dd>{formatDate(task.deadline)}</dd>
+		<dt class="text-hint">Început</dt>
+		<dd>{formatDate(task.startedAt)}</dd>
+		<dt class="text-hint">Sfîrșit</dt>
+		<dd>{formatDate(task.finishedAt)}</dd>
 	</dl>
 
 	{#if error}
-		<p class="error">{error}</p>
+		<p class="text-danger">{error}</p>
 	{/if}
 
 	{#if task.status === 'idle'}
-		<button class="action" onclick={accept} disabled={busy}>Acceptă sarcina</button>
+		<button class="my-2 w-full py-3" onclick={accept} disabled={busy}>Acceptă sarcina</button>
 	{:else if task.status === 'working'}
-		<button class="action" onclick={finish} disabled={busy}>Terminată ✓</button>
+		<button class="my-2 w-full py-3" onclick={finish} disabled={busy}>Terminată ✓</button>
 		{#if canCancel}
-			<button class="action secondary" onclick={cancel} disabled={busy}>Anulează</button>
+			<button
+				class="bg-tg-secondary text-tg-danger mb-4 w-full py-3"
+				onclick={cancel}
+				disabled={busy}
+			>
+				Anulează
+			</button>
 		{/if}
 	{/if}
 
-	<h2>Comentarii</h2>
+	<h2 class="text-tg-hint pt-2 pb-2 text-base font-semibold">Comentarii</h2>
 	<form
+		class="mb-4 flex gap-2"
 		onsubmit={(e) => {
 			e.preventDefault();
 			addNote();
 		}}
 	>
-		<input type="text" placeholder="Adaugă un comentariu…" bind:value={noteText} maxlength={2000} />
+		<input
+			class="min-w-0 flex-1"
+			type="text"
+			placeholder="Adaugă un comentariu…"
+			bind:value={noteText}
+			maxlength={2000}
+		/>
 		<button type="submit" disabled={busy || !noteText.trim()}>Trimite</button>
 	</form>
 
 	{#if task.notes.length === 0}
-		<p class="muted">Niciun comentariu.</p>
+		<p class="text-hint">Niciun comentariu.</p>
 	{:else}
 		<ul>
 			{#each task.notes as note (note.id)}
-				<li>
-					<span class="muted">{note.authorId ? displayName(note.authorId) : 'anonim'}:</span>
+				<li class="border-tg-separator border-b py-2 text-sm">
+					<span class="text-hint">{note.authorId ? displayName(note.authorId) : 'anonim'}:</span>
 					{note.text}
 				</li>
 			{/each}
 		</ul>
 	{/if}
 {/if}
-
-<style>
-	h1 {
-		font-size: 1.25rem;
-	}
-	h2 {
-		font-size: 1.05rem;
-		color: var(--tg-section-header-text);
-	}
-	.back {
-		display: inline-block;
-		margin-bottom: 0.5rem;
-		text-decoration: none;
-	}
-	dl {
-		display: grid;
-		grid-template-columns: auto 1fr;
-		gap: 0.25rem 1rem;
-	}
-	dd {
-		margin: 0;
-	}
-	.action {
-		width: 100%;
-		padding: 0.7rem;
-		font-size: 1rem;
-		margin: 0.5rem 0 0;
-	}
-	.action.secondary {
-		background: var(--tg-secondary-bg);
-		color: var(--tg-destructive-text, #e15b64);
-		margin-bottom: 1rem;
-	}
-	form {
-		display: flex;
-		gap: 0.5rem;
-		margin-bottom: 1rem;
-	}
-	input {
-		flex: 1;
-	}
-	ul {
-		list-style: none;
-		padding: 0;
-	}
-	li {
-		padding: 0.4rem 0;
-		border-bottom: 1px solid var(--tg-separator);
-	}
-	.pts {
-		font-size: 0.85rem;
-	}
-	.description {
-		white-space: pre-wrap;
-		background: var(--tg-section-bg, var(--tg-secondary-bg));
-		border-radius: 8px;
-		padding: 0.7rem;
-	}
-	.linklike {
-		background: none;
-		border: none;
-		color: var(--tg-link);
-		font: inherit;
-		font-size: 0.85rem;
-		padding: 0;
-		cursor: pointer;
-	}
-	form.edit {
-		display: flex;
-		flex-direction: column;
-		gap: 0.7rem;
-	}
-	form.edit label {
-		display: flex;
-		flex-direction: column;
-		gap: 0.25rem;
-		font-size: 0.85rem;
-		color: var(--tg-hint);
-	}
-	form.edit input,
-	form.edit textarea {
-		font-size: 1rem;
-		color: var(--tg-text);
-		background: var(--tg-section-bg, var(--tg-secondary-bg));
-		border: 1px solid var(--tg-separator);
-		border-radius: 8px;
-		padding: 0.5rem;
-	}
-	.edit-actions {
-		display: flex;
-		gap: 0.5rem;
-	}
-	.edit-actions .action {
-		flex: 1;
-	}
-</style>

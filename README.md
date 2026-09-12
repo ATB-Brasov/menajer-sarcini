@@ -45,7 +45,20 @@ pnpm dev
 
 In a plain browser, API requests authenticate with a dev user via the
 `x-dev-user-id` header (enabled only in dev). Inside Telegram, requests carry the
-Mini App's signed `initData` instead.
+Mini App's signed `initData` instead. Set `VITE_DEV_USER_ID` to impersonate a
+specific volunteer (e.g. an admin/owner) while developing.
+
+### Visual checks
+
+The UI uses [Tailwind CSS v4](https://tailwindcss.com) (Vite plugin), with the
+Telegram theme exposed as `--tg-*` variables and Tailwind colors like
+`bg-tg-bg` / `text-tg-hint`. To eyeball the pages, start the dev server and take
+screenshots (uses the Nix `chromium` via `playwright-core`):
+
+```bash
+CHROME_PATH=$(which chromium) VITE_DEV_USER_ID=<owner-id> \
+  node scripts/screenshots.mjs   # writes PNGs to /tmp/opencode/shots
+```
 
 ### Bot commands
 

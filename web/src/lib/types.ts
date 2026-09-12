@@ -36,6 +36,20 @@ export function isAdmin(role: VolunteerRole): boolean {
 	return role === 'admin' || role === 'owner';
 }
 
+/** Human-friendly date in Romanian, or '—' for null. */
+export function formatDate(iso: string | null): string {
+	if (!iso) return '—';
+	const d = new Date(iso);
+	if (Number.isNaN(d.getTime())) return iso;
+	return d.toLocaleString('ro-RO', {
+		day: 'numeric',
+		month: 'short',
+		year: 'numeric',
+		hour: '2-digit',
+		minute: '2-digit'
+	});
+}
+
 export interface Task {
 	id: number;
 	title: string;

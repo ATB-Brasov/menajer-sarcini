@@ -24,6 +24,7 @@
               nodejs
               pnpm
               git
+              chromium # for Playwright visual checks (system libs needed on NixOS)
             ];
 
             shellHook = ''

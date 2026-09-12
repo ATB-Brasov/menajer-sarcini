@@ -53,77 +53,56 @@
 	load();
 </script>
 
-<h1>ATBot — Sarcini</h1>
+<h1 class="pt-2 pb-1 text-xl font-bold">ATBot — Sarcini</h1>
 
-<p class="points">
-	Punctele tale: <strong>{points}</strong>
+<p class="text-hint pb-3 text-sm">
+	Punctele tale: <strong class="text-tg-text">{points}</strong>
 	· <a href={resolve('/voluntari')}>voluntari</a>
 </p>
 
 {#if canCreate}
 	<form
+		class="mb-4 flex gap-2"
 		onsubmit={(e) => {
 			e.preventDefault();
 			create();
 		}}
 	>
-		<input type="text" placeholder="Sarcină nouă…" bind:value={newTitle} maxlength={200} />
+		<input
+			class="min-w-0 flex-1"
+			type="text"
+			placeholder="Sarcină nouă…"
+			bind:value={newTitle}
+			maxlength={200}
+		/>
 		<button type="submit" disabled={creating || !newTitle.trim()}>Adaugă</button>
 	</form>
 {/if}
 
 {#if loading}
-	<p class="muted">Se încarcă…</p>
+	<p class="text-hint">Se încarcă…</p>
 {:else if error}
-	<p class="error">{error}</p>
+	<p class="text-danger">{error}</p>
 {:else if tasks.length === 0}
-	<p class="muted">Nu există sarcini.</p>
+	<p class="text-hint">Nu există sarcini.</p>
 {:else}
 	<ul>
 		{#each tasks as task (task.id)}
-			<li>
-				<a href={resolve(`/tasks/${task.id}`)}>
+			<li class="flex items-center gap-2 border-b border-tg-separator py-3">
+				<a class="min-w-0 flex-1 text-tg-text no-underline" href={resolve(`/tasks/${task.id}`)}>
 					<strong>#{task.id} {task.title}</strong>
 				</a>
-				<span class="badge {task.status}">{STATUS_LABELS[task.status]}</span>
-				<span class="pts muted">{task.points} pts</span>
+				<span
+					class="badge {task.status === 'working'
+						? 'badge-working'
+						: task.status === 'finished'
+							? 'badge-finished'
+							: task.status === 'canceled'
+								? 'badge-canceled'
+								: ''}">{STATUS_LABELS[task.status]}</span
+				>
+				<span class="text-hint w-14 text-right text-xs">{task.points} pts</span>
 			</li>
 		{/each}
 	</ul>
 {/if}
-
-<style>
-	h1 {
-		font-size: 1.3rem;
-	}
-	.points {
-		color: var(--tg-hint);
-	}
-	form {
-		display: flex;
-		gap: 0.5rem;
-		margin-bottom: 1rem;
-	}
-	input {
-		flex: 1;
-	}
-	ul {
-		list-style: none;
-		padding: 0;
-	}
-	li {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		padding: 0.6rem 0;
-		border-bottom: 1px solid var(--tg-separator);
-	}
-	li a {
-		flex: 1;
-		color: inherit;
-		text-decoration: none;
-	}
-	.pts {
-		font-size: 0.85rem;
-	}
-</style>

@@ -4,6 +4,7 @@ import {
 	ROLE_LABELS,
 	volunteerName,
 	isAdmin,
+	formatDate,
 	type Note,
 	type Task,
 	type TaskStatus,
@@ -36,7 +37,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 	if (initData) {
 		headers.set('authorization', `tma ${initData}`);
 	} else if (import.meta.env.DEV) {
-		headers.set('x-dev-user-id', '1');
+		// plain browser in dev: impersonate a volunteer (id from .env VITE_DEV_USER_ID)
+		headers.set('x-dev-user-id', import.meta.env.VITE_DEV_USER_ID ?? '1');
 	}
 
 	const res = await fetch(`${API_URL}${path}`, { ...init, headers });
@@ -104,5 +106,5 @@ export const api = {
 		})
 };
 
-export { STATUS_LABELS, ROLE_LABELS, volunteerName, isAdmin };
+export { STATUS_LABELS, ROLE_LABELS, volunteerName, isAdmin, formatDate };
 export type { Task, TaskStatus, TaskWithNotes, Note, Volunteer, VolunteerRole };
