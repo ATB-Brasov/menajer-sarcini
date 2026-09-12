@@ -118,3 +118,56 @@
 @utility text-hint {
 	color: var(--tg-hint);
 }
+
+/* Filter pills on the dashboard */
+@utility chip {
+	padding: 0.3rem 0.9rem;
+	border-radius: 999px;
+	font-size: 0.85rem;
+	background: var(--tg-secondary-bg);
+	color: var(--tg-hint);
+	white-space: nowrap;
+}
+
+@utility chip-active {
+	background: var(--tg-button);
+	color: var(--tg-button-text);
+}
+
+/* Highlighted "my tasks" section on the dashboard */
+@utility section-mine {
+	background: color-mix(in srgb, var(--tg-accent) 12%, var(--tg-section-bg));
+	border: 1px solid color-mix(in srgb, var(--tg-accent) 35%, transparent);
+	border-radius: 12px;
+	padding: 0.4rem 0.75rem 0.1rem;
+}
+
+/* Compact quick-action buttons on task cards */
+@utility btn-small {
+	padding: 0.3rem 0.9rem;
+	font-size: 0.85rem;
+	border-radius: 999px;
+}
+
+@utility btn-done {
+	background: var(--color-tg-success);
+}
+
+@utility btn-secondary {
+	background: var(--tg-secondary-bg);
+	color: var(--tg-text);
+}
+
+/* Round assignee initials on task cards */
+@utility assignee {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 1.35rem;
+	height: 1.35rem;
+	border-radius: 999px;
+	background: var(--tg-secondary-bg);
+	color: var(--tg-text);
+	font-size: 0.65rem;
+	font-weight: 600;
+}

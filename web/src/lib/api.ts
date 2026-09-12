@@ -9,6 +9,7 @@ import {
 	type Group,
 	type Note,
 	type Task,
+	type TaskListItem,
 	type TaskStatus,
 	type TaskWithNotes,
 	type Volunteer,
@@ -61,7 +62,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-	listTasks: () => request<Task[]>('/api/tasks'),
+	listTasks: () => request<TaskListItem[]>('/api/tasks'),
 
 	getTask: (id: number) => request<TaskWithNotes>(`/api/tasks/${id}`),
 
@@ -199,4 +200,4 @@ export {
 	type Group,
 	type ChatMemberProfile
 };
-export type { Task, TaskStatus, TaskWithNotes, Note, Volunteer, VolunteerRole };
+export type { Task, TaskListItem, TaskStatus, TaskWithNotes, Note, Volunteer, VolunteerRole };

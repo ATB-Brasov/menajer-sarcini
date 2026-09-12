@@ -44,6 +44,8 @@ interface TelegramWebApp {
 declare global {
 	interface Window {
 		Telegram?: { WebApp?: TelegramWebApp };
+		/** Set by the inline boot script in app.html once the theme is applied. */
+		__tgThemeBoot?: () => void;
 	}
 }
 
@@ -99,6 +101,11 @@ export function initTelegram(): void {
 
 	wa.ready();
 	wa.expand();
+
+	// The inline boot script in app.html already applied the theme before the
+	// first paint and listens for themeChanged — skip the duplicate work.
+	if (window.__tgThemeBoot) return;
+
 	applyTheme();
 
 	const handler = () => applyTheme();

@@ -17,6 +17,7 @@ import type {
 	Group,
 	Note,
 	Task,
+	TaskListItem,
 	TaskStatus,
 	TaskWithNotes,
 	Volunteer
@@ -431,9 +432,38 @@ export class TaskService {
 		return toTask(row);
 	}
 
-	async listTasks(): Promise<Task[]> {
-		const rows = await this.db.select().from(tasks).orderBy(tasks.id);
-		return rows.map(toTask);
+	async listTasks(): Promise<TaskListItem[]> {
+		const rows = await this.db
+			.select({
+				id: tasks.id,
+				title: tasks.title,
+				description: tasks.description,
+				status: tasks.status,
+				points: tasks.points,
+				assigneeId: tasks.assigneeId,
+				deadline: tasks.deadline,
+				startedAt: tasks.startedAt,
+				finishedAt: tasks.finishedAt,
+				createdAt: tasks.createdAt,
+				firstName: volunteers.firstName,
+				lastName: volunteers.lastName
+			})
+			.from(tasks)
+			.leftJoin(volunteers, eq(tasks.assigneeId, volunteers.id))
+			.orderBy(tasks.id);
+		return rows.map((r) => ({
+			id: r.id,
+			title: r.title,
+			description: r.description,
+			status: r.status,
+			points: r.points,
+			assigneeId: r.assigneeId,
+			deadline: r.deadline,
+			startedAt: r.startedAt,
+			finishedAt: r.finishedAt,
+			createdAt: r.createdAt,
+			assigneeName: [r.firstName, r.lastName].filter(Boolean).join(' ').trim() || null
+		}));
 	}
 
 	async getTask(id: number): Promise<TaskWithNotes | null> {

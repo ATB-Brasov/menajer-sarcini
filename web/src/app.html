@@ -6,6 +6,48 @@
 		<meta name="text-scale" content="scale" />
 		<!-- Provides window.Telegram.WebApp (initData, theme) inside Telegram -->
 		<script src="https://telegram.org/js/telegram-web-app.js"></script>
+		<!--
+			Apply themeParams before first paint so the app never flashes the
+			light fallback inside a dark-themed client. Mirrors applyTheme() in
+			$lib/telegram.ts, which skips its own boot path when this ran
+			(window.__tgThemeBoot).
+		-->
+		<script>
+			(function () {
+				var apply = function () {
+					var wa = window.Telegram && window.Telegram.WebApp;
+					if (!wa || !wa.themeParams) return;
+					var t = wa.themeParams;
+					var s = document.documentElement.style;
+					var map = {
+						'--tg-bg': t.bg_color,
+						'--tg-secondary-bg': t.secondary_bg_color || t.bg_color,
+						'--tg-section-bg': t.section_bg_color || t.bg_color,
+						'--tg-text': t.text_color,
+						'--tg-hint': t.hint_color,
+						'--tg-link': t.link_color || t.accent_text_color || t.button_color,
+						'--tg-accent': t.accent_text_color || t.button_color,
+						'--tg-button': t.button_color,
+						'--tg-button-text': t.button_text_color,
+						'--tg-header-bg': t.header_bg_color || t.secondary_bg_color,
+						'--tg-separator': t.separator_color || t.hint_color,
+						'--tg-section-header-text': t.section_header_text_color || t.hint_color
+					};
+					for (var k in map) if (map[k]) s.setProperty(k, map[k]);
+					s.colorScheme = wa.colorScheme;
+					try {
+						if (t.bg_color) {
+							wa.setBackgroundColor(t.bg_color);
+							wa.setHeaderColor(t.header_bg_color || 'bg_color');
+						}
+					} catch (e) {}
+				};
+				apply();
+				window.__tgThemeBoot = apply;
+				var wa = window.Telegram && window.Telegram.WebApp;
+				if (wa && wa.onEvent) wa.onEvent('themeChanged', apply);
+			})();
+		</script>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">

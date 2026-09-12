@@ -71,6 +71,18 @@ export interface Task {
 	createdAt: string;
 }
 
+/** Task as listed on the dashboard, with the assignee's display name. */
+export interface TaskListItem extends Task {
+	assigneeName: string | null;
+}
+
+/** Short human-friendly date (e.g. '12 sep') for compact UI. */
+export function formatShortDate(iso: string): string {
+	const d = new Date(iso);
+	if (Number.isNaN(d.getTime())) return iso;
+	return d.toLocaleDateString('ro-RO', { day: 'numeric', month: 'short' });
+}
+
 export interface Note {
 	id: number;
 	taskId: number;
