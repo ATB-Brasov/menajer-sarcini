@@ -54,10 +54,13 @@ export async function handle(fn: () => Promise<Response>): Promise<Response> {
 }
 
 /**
- * 401s unless the request carries a valid Mini App identity (or dev header);
- * upserts the volunteer so names stay fresh and the row (with role) exists.
+ * Resolves the acting volunteer from the session cookie (set by the hook into
+ * `locals`), falling back to a `tma` initData header (or the dev header) for
+ * stateless callers. Upserts so names stay fresh and the row exists.
  */
-export async function requireVolunteer(request: Request): Promise<Volunteer> {
+export async function requireVolunteer(request: Request, locals?: App.Locals): Promise<Volunteer> {
+	if (locals?.volunteer) return locals.volunteer;
+
 	const user = getAuthorizedUser(request);
 	if (!user) error(401, 'Neautorizat');
 	return getService().upsertVolunteer({

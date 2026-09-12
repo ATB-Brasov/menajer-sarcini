@@ -3,9 +3,9 @@ import { handle, getService, parseBody, requireVolunteer, statusSchema } from '$
 import { isAdmin } from '$lib/types';
 import type { RequestHandler } from './$types';
 
-export const PATCH: RequestHandler = async ({ params, request }) =>
+export const PATCH: RequestHandler = async ({ params, request, locals }) =>
 	handle(async () => {
-		const volunteer = await requireVolunteer(request);
+		const volunteer = await requireVolunteer(request, locals);
 		const body = await parseBody(request, statusSchema);
 
 		// Field edits are admin-only; status changes keep their own rules

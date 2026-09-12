@@ -19,6 +19,12 @@ import {
  */
 export const API_URL = import.meta.env.VITE_API_URL ?? '';
 
+/**
+ * Dev-only impersonation id. Empty unless VITE_DEV_USER_ID is set, so a plain
+ * browser doesn't silently authenticate as some leftover user.
+ */
+export const DEV_USER_ID = import.meta.env.DEV ? (import.meta.env.VITE_DEV_USER_ID ?? '') : '';
+
 export class ApiError extends Error {
 	constructor(
 		public status: number,
@@ -36,9 +42,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 	const initData = getInitData();
 	if (initData) {
 		headers.set('authorization', `tma ${initData}`);
-	} else if (import.meta.env.DEV) {
-		// plain browser in dev: impersonate a volunteer (id from .env VITE_DEV_USER_ID)
-		headers.set('x-dev-user-id', import.meta.env.VITE_DEV_USER_ID ?? '1');
+	} else if (DEV_USER_ID) {
+		// plain browser in dev: impersonate the volunteer set in VITE_DEV_USER_ID
+		headers.set('x-dev-user-id', DEV_USER_ID);
 	}
 
 	const res = await fetch(`${API_URL}${path}`, { ...init, headers });
@@ -103,7 +109,12 @@ export const api = {
 		request<Volunteer>(`/api/volunteers/${id}`, {
 			method: 'PATCH',
 			body: JSON.stringify({ role })
-		})
+		}),
+
+	/** Exchanges Telegram initData (or the dev header) for a session cookie. */
+	establishSession: () => request<Volunteer>('/api/auth/telegram', { method: 'POST' }),
+
+	logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' })
 };
 
 export { STATUS_LABELS, ROLE_LABELS, volunteerName, isAdmin, formatDate };

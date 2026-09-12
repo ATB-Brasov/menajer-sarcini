@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { invalidateAll } from '$app/navigation';
-	import { browser } from '$app/environment';
-	import { api, STATUS_LABELS, volunteerName, isAdmin, formatDate, type Volunteer } from '$lib/api';
+	import { api, STATUS_LABELS, volunteerName, isAdmin, formatDate } from '$lib/api';
 	import { haptic } from '$lib/telegram';
 
 	let { data } = $props();
@@ -10,7 +9,7 @@
 	// Task and roster are rendered server-side (see +page.server.ts).
 	let task = $derived(data.task);
 	let names = $derived(new Map(data.volunteers.map((v) => [v.telegramId, volunteerName(v)])));
-	let me = $state<Volunteer | null>(null);
+	let me = $derived(data.volunteer);
 	let error = $state<string | null>(null);
 	let busy = $state(false);
 	let noteText = $state('');
@@ -85,14 +84,6 @@
 			await api.addNote(task!.id, noteText.trim());
 			noteText = '';
 		});
-	}
-
-	// User identity only exists client-side (Telegram injects initData).
-	if (browser) {
-		api
-			.me()
-			.then((v) => (me = v))
-			.catch(() => (me = null));
 	}
 </script>
 

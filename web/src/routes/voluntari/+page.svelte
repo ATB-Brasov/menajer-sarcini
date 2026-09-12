@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { invalidateAll } from '$app/navigation';
-	import { browser } from '$app/environment';
 	import {
 		api,
 		ROLE_LABELS,
@@ -16,18 +15,11 @@
 
 	// Roster is rendered server-side (see +page.server.ts).
 	let volunteers = $derived(data.volunteers);
-	let me = $state<Volunteer | null>(null);
+	let me = $derived(data.volunteer);
 	let error = $state<string | null>(null);
 	let busyId = $state<number | null>(null);
 
 	const canManage = $derived(me !== null && isAdmin(me.role));
-
-	if (browser) {
-		api
-			.me()
-			.then((v) => (me = v))
-			.catch(() => (me = null));
-	}
 
 	async function setRole(v: Volunteer, role: VolunteerRole) {
 		if (busyId !== null) return;

@@ -1,6 +1,7 @@
 import { and, desc, eq, ne, sql } from 'drizzle-orm';
 import type { Db } from '$lib/server/db';
-import { notes, tasks, volunteers } from '$lib/server/db/schema';
+import { notes, sessions, tasks, volunteers } from '$lib/server/db/schema';
+import { generateSessionToken, hashSessionToken, SESSION_TTL_MS } from '$lib/server/session';
 import type { Note, Task, TaskStatus, TaskWithNotes, Volunteer, VolunteerRole } from '$lib/types';
 import { isAdmin as isAdminRole } from '$lib/types';
 
@@ -314,5 +315,36 @@ export class TaskService {
 
 		const [row] = await this.db.update(tasks).set({ status }).where(eq(tasks.id, id)).returning();
 		return toTask(row);
+	}
+
+	// --- sessions ---
+
+	async createSession(
+		volunteerId: number,
+		ttlMs = SESSION_TTL_MS
+	): Promise<{ token: string; expiresAt: string }> {
+		const token = generateSessionToken();
+		const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+		await this.db
+			.insert(sessions)
+			.values({ tokenHash: hashSessionToken(token), volunteerId, expiresAt });
+		return { token, expiresAt };
+	}
+
+	/** Returns the volunteer for a valid, unexpired session token; null otherwise. */
+	async resolveSession(token: string): Promise<Volunteer | null> {
+		const tokenHash = hashSessionToken(token);
+		const [row] = await this.db.select().from(sessions).where(eq(sessions.tokenHash, tokenHash));
+		if (!row) return null;
+
+		if (new Date(row.expiresAt).getTime() <= Date.now()) {
+			await this.db.delete(sessions).where(eq(sessions.tokenHash, tokenHash));
+			return null;
+		}
+		return this.getVolunteer(row.volunteerId);
+	}
+
+	async deleteSession(token: string): Promise<void> {
+		await this.db.delete(sessions).where(eq(sessions.tokenHash, hashSessionToken(token)));
 	}
 }

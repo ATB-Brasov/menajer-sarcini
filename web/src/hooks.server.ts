@@ -3,6 +3,7 @@ import { env } from '$env/dynamic/private';
 import { createDb } from '$lib/server/db';
 import { runMigrations } from '$lib/server/db/migrate';
 import { TaskService } from '$lib/server/core/services';
+import { SESSION_COOKIE } from '$lib/server/session';
 import { createBot } from '$lib/server/bot/bot';
 import { setupBotUi } from '$lib/server/bot/setup';
 
@@ -41,4 +42,8 @@ export async function init(): Promise<void> {
 	}
 }
 
-export const handle: Handle = async ({ event, resolve }) => resolve(event);
+export const handle: Handle = async ({ event, resolve }) => {
+	const token = event.cookies.get(SESSION_COOKIE);
+	event.locals.volunteer = token ? await new TaskService(createDb()).resolveSession(token) : null;
+	return resolve(event);
+};

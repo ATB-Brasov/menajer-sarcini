@@ -1,6 +1,9 @@
 import { json } from '@sveltejs/kit';
-import { handle, getService } from '$lib/server/api';
+import { handle, getService, requireVolunteer } from '$lib/server/api';
 import type { RequestHandler } from './$types';
 
-export const GET: RequestHandler = async () =>
-	handle(async () => json(await getService().listVolunteers()));
+export const GET: RequestHandler = async ({ request, locals }) =>
+	handle(async () => {
+		await requireVolunteer(request, locals);
+		return json(await getService().listVolunteers());
+	});

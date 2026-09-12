@@ -43,10 +43,23 @@ Run the app (bot + API + UI in one process):
 pnpm dev
 ```
 
-In a plain browser, API requests authenticate with a dev user via the
-`x-dev-user-id` header (enabled only in dev). Inside Telegram, requests carry the
-Mini App's signed `initData` instead. Set `VITE_DEV_USER_ID` to impersonate a
-specific volunteer (e.g. an admin/owner) while developing.
+### Authentication
+
+The app authenticates in two steps:
+
+1. A **session cookie** (`atbot_session`, HttpOnly) is issued by
+   `POST /api/auth/telegram`, which validates Telegram Mini App `initData`
+   (HMAC-signed with the bot token). The hook in `hooks.server.ts` resolves it
+   into `locals.volunteer`, so server loads and SSR are authenticated.
+2. Since Telegram injects `initData` client-side only, the **first** page load
+   is unauthenticated: the layout shows a login prompt, exchanges `initData`
+   for a session, then `invalidateAll()` re-renders authenticated.
+
+In a plain browser during development, `x-dev-user-id` stands in for
+`initData` (enabled only in dev). Set `VITE_DEV_USER_ID` to impersonate a
+specific volunteer (e.g. an admin/owner). Browser login for production
+(Telegram Login Widget, Google, email + password) is planned; all providers
+will mint the same session cookie.
 
 ### Visual checks
 

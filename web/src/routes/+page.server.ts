@@ -1,6 +1,7 @@
 import { getService } from '$lib/server/api';
 import type { PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async () => {
+export const load: PageServerLoad = async ({ locals }) => {
+	if (!locals.volunteer) return { tasks: [] };
 	return { tasks: await getService().listTasks() };
 };

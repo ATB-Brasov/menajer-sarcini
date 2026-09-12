@@ -41,6 +41,21 @@ export const tasks = sqliteTable(
 	]
 );
 
+export const sessions = sqliteTable(
+	'sessions',
+	{
+		tokenHash: text('token_hash').primaryKey(),
+		volunteerId: integer('volunteer_id')
+			.notNull()
+			.references(() => volunteers.telegramId),
+		createdAt: text('created_at')
+			.notNull()
+			.$defaultFn(() => new Date().toISOString()),
+		expiresAt: text('expires_at').notNull()
+	},
+	(table) => [index('sessions_volunteer_id_idx').on(table.volunteerId)]
+);
+
 export const notes = sqliteTable(
 	'notes',
 	{

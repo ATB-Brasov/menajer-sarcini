@@ -1,11 +1,8 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { goto, invalidateAll } from '$app/navigation';
-	import { browser } from '$app/environment';
-	import { api, STATUS_LABELS, isAdmin, type Volunteer } from '$lib/api';
-	import { initTelegram, getStartParam } from '$lib/telegram';
-
-	initTelegram();
+	import { api, STATUS_LABELS, isAdmin } from '$lib/api';
+	import { getStartParam } from '$lib/telegram';
 
 	// Deep link from a group edit button: t.me/<bot>/<app>?startapp=task-<id>
 	const startMatch = getStartParam()?.match(/^task-(\d+)$/);
@@ -15,21 +12,13 @@
 
 	// Tasks are rendered server-side (see +page.server.ts) — no empty first paint.
 	let tasks = $derived(data.tasks);
-	let me = $state<Volunteer | null>(null);
+	let me = $derived(data.volunteer);
 	let error = $state<string | null>(null);
 	let newTitle = $state('');
 	let creating = $state(false);
 
 	const points = $derived(me?.points ?? 0);
 	const canCreate = $derived(me !== null && isAdmin(me.role));
-
-	// User identity only exists client-side (Telegram injects initData).
-	if (browser) {
-		api
-			.me()
-			.then((v) => (me = v))
-			.catch(() => (me = null));
-	}
 
 	async function create() {
 		if (!newTitle.trim() || creating) return;

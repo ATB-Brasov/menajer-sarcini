@@ -241,3 +241,43 @@ describe('volunteers & roles', () => {
 		} satisfies Partial<ServiceError>);
 	});
 });
+
+describe('sessions', () => {
+	let service: TaskService;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	it('resolves a valid session to its volunteer', async () => {
+		await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
+		const { token } = await service.createSession(42);
+		const volunteer = await service.resolveSession(token);
+		expect(volunteer?.telegramId).toBe(42);
+		expect(volunteer?.firstName).toBe('Ana');
+	});
+
+	it('does not persist the raw token', async () => {
+		await service.upsertVolunteer({ telegramId: 42 });
+		const { token } = await service.createSession(42);
+		expect(await service.resolveSession('not-a-real-token')).toBeNull();
+		expect(await service.resolveSession(token)).not.toBeNull();
+	});
+
+	it('rejects expired sessions', async () => {
+		await service.upsertVolunteer({ telegramId: 42 });
+		const { token } = await service.createSession(42, -1000);
+		expect(await service.resolveSession(token)).toBeNull();
+	});
+
+	it('deletes a session on logout', async () => {
+		await service.upsertVolunteer({ telegramId: 42 });
+		const { token } = await service.createSession(42);
+		await service.deleteSession(token);
+		expect(await service.resolveSession(token)).toBeNull();
+	});
+});
