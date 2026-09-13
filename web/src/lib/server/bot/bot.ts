@@ -236,7 +236,7 @@ export function createBot(
 		return { title: title.trim(), urgency, kind };
 	}
 
-	bot.command('sarcina_noua', async (ctx) => {
+	bot.command(['sfac', 'sarcina_noua'], async (ctx) => {
 		const admin = await requireAdmin(ctx);
 		if (!admin) return;
 
@@ -287,7 +287,7 @@ export function createBot(
 		}
 	});
 
-	bot.command('sarcini', async (ctx) => {
+	bot.command(['ls', 'sarcini'], async (ctx) => {
 		if (!(await knownVolunteer(ctx))) return;
 		const tasks = await service.listTasks();
 		if (tasks.length === 0) {
@@ -340,7 +340,7 @@ export function createBot(
 		}
 	});
 
-	bot.command('sarcina_gata', async (ctx) => {
+	bot.command(['gata', 'sarcina_gata'], async (ctx) => {
 		const v = await knownVolunteer(ctx);
 		if (!v) return;
 		const id = parseId(ctx.match);
