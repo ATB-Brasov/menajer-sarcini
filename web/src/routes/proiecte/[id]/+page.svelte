@@ -85,7 +85,7 @@
 								bind:value={picks[task.id]}
 								aria-label="Alege voluntar"
 							>
-								<option value="" disabled selected>Alege un urmăritor…</option>
+								<option value="" disabled selected>Alege un participant…</option>
 								{#each followers as follower (follower.id)}
 									<option value={follower.id}>{volunteerName(follower)}</option>
 								{/each}
@@ -121,7 +121,7 @@
 
 	{#if followers.length > 0}
 		<h2 class="text-tg-hint pt-4 pb-2 text-base font-semibold">
-			Urmăritori ({followers.length})
+			Participanți ({followers.length})
 		</h2>
 		<p class="text-hint text-sm">{followers.map(volunteerName).join(', ')}</p>
 	{/if}

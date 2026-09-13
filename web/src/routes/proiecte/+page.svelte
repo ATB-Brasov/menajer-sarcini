@@ -102,13 +102,13 @@
 				{/if}
 				<div class="text-hint flex items-center gap-3 text-xs">
 					<span>{project.taskCount} sarcini</span>
-					<span>{project.followerCount} urmăritori</span>
+					<span>{project.followerCount} participanți</span>
 					<button
 						type="button"
 						class="btn-small ml-auto {project.following ? 'btn-secondary' : ''}"
 						onclick={() => toggleFollow(project.id, project.following)}
 					>
-						{project.following ? 'Nu mai urmări' : 'Urmărește'}
+						{project.following ? 'Renunță' : 'Participă'}
 					</button>
 				</div>
 			</li>
