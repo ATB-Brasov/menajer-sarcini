@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { invalidateAll } from '$app/navigation';
+	import { onMount } from 'svelte';
 	import { api, STATUS_LABELS, volunteerName, isAdmin, formatDate } from '$lib/api';
-	import { KIND_LABELS, URGENCY_LABELS, pointsBreakdown } from '$lib/types';
+	import { KIND_LABELS, URGENCY_LABELS, pointsBreakdown, type TaskListItem } from '$lib/types';
 	import { haptic } from '$lib/telegram';
 
 	let { data } = $props();
@@ -13,6 +14,17 @@
 	let me = $derived(data.volunteer);
 	let error = $state<string | null>(null);
 	let busy = $state(false);
+
+	// All tasks, for the blocker picker (fetched client-side).
+	let allTasks = $state<TaskListItem[]>([]);
+	let blockerSel = $state('');
+	onMount(async () => {
+		try {
+			allTasks = (await api.listTasks()).tasks;
+		} catch {
+			allTasks = [];
+		}
+	});
 
 	function displayName(id: number | null): string {
 		if (id === null) return '—';
@@ -56,6 +68,48 @@
 	}
 
 	let noteText = $state('');
+	let subTitle = $state('');
+	let subBusy = $state(false);
+	let subError = $state<string | null>(null);
+
+	async function addSubtask() {
+		if (!task || !subTitle.trim() || subBusy) return;
+		subBusy = true;
+		subError = null;
+		try {
+			await api.createTask({ title: subTitle.trim(), parentId: task.id });
+			subTitle = '';
+			haptic('success');
+			await invalidateAll();
+		} catch (e) {
+			haptic('error');
+			subError = e instanceof Error ? e.message : String(e);
+		} finally {
+			subBusy = false;
+		}
+	}
+
+	async function addBlocker() {
+		if (!task || !blockerSel) return;
+		const blockerId = Number(blockerSel);
+		blockerSel = '';
+		await act(() => api.addDependency(task!.id, blockerId));
+	}
+
+	const removeBlocker = (blockerId: number) => act(() => api.removeDependency(task!.id, blockerId));
+
+	// Only open tasks can stand in as blockers.
+	const blockerCandidates = $derived(
+		task
+			? allTasks.filter(
+					(t) =>
+						t.id !== task.id &&
+						t.status !== 'finished' &&
+						t.status !== 'canceled' &&
+						!task.blockedBy.some((b) => b.id === t.id)
+				)
+			: []
+	);
 </script>
 
 <a class="text-tg-link inline-block pb-1 no-underline" href={resolve('/')}>← înapoi</a>
@@ -90,6 +144,11 @@
 		{#if task.kind === 'event'}
 			<span class="badge">{KIND_LABELS.event}</span>
 		{/if}
+		{#if task.projectId}
+			<a class="text-tg-link text-sm no-underline" href={resolve(`/proiecte/${task.projectId}`)}>
+				<span class="badge">📁 {task.projectTitle}</span>
+			</a>
+		{/if}
 		<span class="text-hint">· {task.points} puncte</span>
 		{#if canEdit}
 			· <a class="text-tg-link text-sm no-underline" href={resolve(`/tasks/${task.id}/edit`)}
@@ -99,14 +158,39 @@
 	</p>
 
 	{#if task.blockedBy.length > 0}
-		<p class="pb-2 text-sm">
+		<p class="flex flex-wrap items-center gap-2 pb-2 text-sm">
 			{#each task.blockedBy as blocker (blocker.id)}
-				<span class="badge badge-canceled">
-					blocată de <a class="text-tg-link" href={resolve(`/tasks/${blocker.id}`)}>#{blocker.id}</a
+				<span class="badge badge-canceled inline-flex items-center gap-1">
+					blocată de
+					<a class="text-tg-link" href={resolve(`/tasks/${blocker.id}`)}>#{blocker.id}</a>
+					<button
+						type="button"
+						class="text-tg-danger ml-1 text-xs"
+						title="Elimină dependența"
+						disabled={busy}
+						onclick={() => removeBlocker(blocker.id)}>×</button
 					>
 				</span>
 			{/each}
 		</p>
+	{/if}
+
+	{#if blockerCandidates.length > 0}
+		<form
+			class="mb-2 flex items-center gap-2"
+			onsubmit={(e) => {
+				e.preventDefault();
+				addBlocker();
+			}}
+		>
+			<select class="min-w-0 flex-1" bind:value={blockerSel}>
+				<option value="">Blochează pe…</option>
+				{#each blockerCandidates as t (t.id)}
+					<option value={String(t.id)}>#{t.id} {t.title}</option>
+				{/each}
+			</select>
+			<button type="submit" class="btn-small" disabled={busy || !blockerSel}>Adaugă</button>
+		</form>
 	{/if}
 
 	{#if task.description}
@@ -171,6 +255,32 @@
 				</li>
 			{/each}
 		</ul>
+	{:else}
+		<h2 class="text-tg-hint pt-2 pb-1 text-base font-semibold">Sub-sarcini</h2>
+	{/if}
+
+	{#if canEdit}
+		<form
+			class="mb-4 flex gap-2"
+			onsubmit={(e) => {
+				e.preventDefault();
+				addSubtask();
+			}}
+		>
+			<input
+				class="min-w-0 flex-1"
+				type="text"
+				placeholder="Titlul noii sub-sarcini…"
+				bind:value={subTitle}
+				maxlength={200}
+			/>
+			<button type="submit" class="btn-small" disabled={subBusy || !subTitle.trim()}>
+				{subBusy ? '…' : 'Adaugă'}
+			</button>
+		</form>
+		{#if subError}
+			<p class="text-danger pb-2">{subError}</p>
+		{/if}
 	{/if}
 
 	{#if task.status !== 'finished' && task.status !== 'canceled'}

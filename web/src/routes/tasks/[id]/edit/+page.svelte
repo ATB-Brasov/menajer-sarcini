@@ -1,8 +1,15 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { goto, invalidateAll } from '$app/navigation';
+	import { onMount } from 'svelte';
 	import { api, isAdmin } from '$lib/api';
-	import { URGENCY_BASE, type TaskKind, type TaskUrgency } from '$lib/types';
+	import {
+		URGENCY_BASE,
+		type ProjectSummary,
+		type TaskKind,
+		type TaskListItem,
+		type TaskUrgency
+	} from '$lib/types';
 	import { haptic } from '$lib/telegram';
 
 	let { data } = $props();
@@ -27,6 +34,11 @@
 	let editNeeded = $state('');
 	let editCurated = $state(false);
 	let editTags = $state('');
+	let editProjectId = $state('');
+	let editParentId = $state('');
+
+	let projects = $state<ProjectSummary[]>([]);
+	let allTasks = $state<TaskListItem[]>([]);
 	// Seed the fields once, when the task first arrives.
 	let seeded = $state(false);
 	$effect(() => {
@@ -42,10 +54,36 @@
 			editNeeded = task.neededAssignees === null ? '' : String(task.neededAssignees);
 			editCurated = task.requiresApproval;
 			editTags = task.tags.join(', ');
+			editProjectId = task.projectId !== null ? String(task.projectId) : '';
+			editParentId = task.parentId !== null ? String(task.parentId) : '';
+		}
+	});
+
+	onMount(async () => {
+		try {
+			projects = (await api.listProjects()).filter((p) => p.status === 'active');
+		} catch {
+			projects = [];
+		}
+		try {
+			allTasks = (await api.listTasks()).tasks;
+		} catch {
+			allTasks = [];
 		}
 	});
 
 	const canEdit = $derived(me !== null && isAdmin(me.role));
+
+	const parentCandidates = $derived(
+		allTasks.filter(
+			(t) =>
+				t.id !== task?.id &&
+				t.parentId === null &&
+				t.kind === 'task' &&
+				t.status !== 'finished' &&
+				t.status !== 'canceled'
+		)
+	);
 
 	async function saveEdit() {
 		if (!task || !editTitle.trim() || busy) return;
@@ -65,7 +103,9 @@
 				tags: editTags
 					.split(',')
 					.map((t) => t.trim())
-					.filter(Boolean)
+					.filter(Boolean),
+				projectId: editProjectId ? Number(editProjectId) : null,
+				parentId: editParentId ? Number(editParentId) : null
 			});
 			haptic('success');
 			await invalidateAll();
@@ -168,6 +208,26 @@
 			Taguri (separate prin virgulă)
 			<input class="text-base" type="text" bind:value={editTags} maxlength={200} />
 		</label>
+		<label class="text-hint flex flex-col gap-1 text-sm">
+			Proiect (opțional)
+			<select class="text-base" bind:value={editProjectId}>
+				<option value="">—</option>
+				{#each projects as p (p.id)}
+					<option value={String(p.id)}>{p.title}</option>
+				{/each}
+			</select>
+		</label>
+		{#if parentCandidates.length > 0}
+			<label class="text-hint flex flex-col gap-1 text-sm">
+				Sub-sarcină a (opțional)
+				<select class="text-base" bind:value={editParentId}>
+					<option value="">—</option>
+					{#each parentCandidates as t (t.id)}
+						<option value={String(t.id)}>#{t.id} {t.title}</option>
+					{/each}
+				</select>
+			</label>
+		{/if}
 
 		<p class="text-hint text-xs">Valoare: {URGENCY_BASE[editUrgency] + (editBonus || 0)} puncte</p>
 		{#if error}

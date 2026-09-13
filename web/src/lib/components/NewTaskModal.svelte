@@ -1,7 +1,14 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { api } from '$lib/api';
 	import { haptic } from '$lib/telegram';
-	import { URGENCY_BASE, type TaskKind, type TaskUrgency } from '$lib/types';
+	import {
+		URGENCY_BASE,
+		type ProjectSummary,
+		type TaskKind,
+		type TaskListItem,
+		type TaskUrgency
+	} from '$lib/types';
 
 	let { onclose, oncreated }: { onclose: () => void; oncreated: () => Promise<void> } = $props();
 
@@ -18,6 +25,35 @@
 	let creating = $state(false);
 	let error = $state<string | null>(null);
 	let titleInput = $state<HTMLInputElement | null>(null);
+
+	let projects = $state<ProjectSummary[]>([]);
+	let tasks = $state<TaskListItem[]>([]);
+	let projectSel = $state('');
+	let parentSel = $state('');
+
+	onMount(async () => {
+		try {
+			projects = (await api.listProjects()).filter((p) => p.status === 'active');
+		} catch {
+			projects = [];
+		}
+		try {
+			tasks = (await api.listTasks()).tasks;
+		} catch {
+			tasks = [];
+		}
+	});
+
+	// Parents must be open root tasks (events can't host deliverables).
+	const parentCandidates = $derived(
+		tasks.filter(
+			(t) =>
+				t.parentId === null &&
+				t.kind === 'task' &&
+				t.status !== 'finished' &&
+				t.status !== 'canceled'
+		)
+	);
 
 	$effect(() => {
 		titleInput?.focus();
@@ -44,7 +80,9 @@
 				tags: tags
 					.split(',')
 					.map((t) => t.trim())
-					.filter(Boolean)
+					.filter(Boolean),
+				projectId: projectSel ? Number(projectSel) : null,
+				parentId: parentSel ? Number(parentSel) : null
 			});
 			haptic('success');
 			await oncreated();
@@ -150,6 +188,26 @@
 				Taguri (separate prin virgulă)
 				<input type="text" bind:value={tags} maxlength={200} placeholder="ex: pr, afiș" />
 			</label>
+			<label class="text-hint flex flex-col gap-1 text-sm">
+				Proiect (opțional)
+				<select class="text-base" bind:value={projectSel}>
+					<option value="">—</option>
+					{#each projects as p (p.id)}
+						<option value={String(p.id)}>{p.title}</option>
+					{/each}
+				</select>
+			</label>
+			{#if parentCandidates.length > 0}
+				<label class="text-hint flex flex-col gap-1 text-sm">
+					Sub-sarcină a (opțional)
+					<select class="text-base" bind:value={parentSel}>
+						<option value="">—</option>
+						{#each parentCandidates as t (t.id)}
+							<option value={String(t.id)}>#{t.id} {t.title}</option>
+						{/each}
+					</select>
+				</label>
+			{/if}
 
 			<p class="text-hint text-xs">
 				Valoare: {URGENCY_BASE[urgency] + (bonus || 0)} puncte

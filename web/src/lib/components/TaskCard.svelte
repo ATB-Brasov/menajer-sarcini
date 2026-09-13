@@ -177,7 +177,7 @@
 	{#if canClaim || canRaiseHand || canFinish}
 		<div class="flex justify-end">
 			{#if canClaim}
-				<button class="btn-small" disabled={busy} onclick={() => act(onaccept)}>Ia</button>
+				<button class="btn-small" disabled={busy} onclick={() => act(onaccept)}>Accept</button>
 			{:else if canRaiseHand}
 				<button class="btn-small" disabled={busy} onclick={() => act(onhand!)}>Mă ofer</button>
 			{:else}
