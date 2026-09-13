@@ -294,7 +294,10 @@ export function createBot(
 			await ctx.reply('Nu există sarcini. Adaugă una cu /sarcina_noua «titlu»');
 			return;
 		}
-		const lines = tasks.map((t) => `/sarcina_${t.id}: ${esc(t.title)}`).join('\n');
+		const lines = tasks
+            .filter(t => t.status != "finished")
+            .map((t) => `/sarcina_${t.id}: ${esc(t.title)}`)
+            .join('\n');
 		await ctx.reply(`Lista de sarcini:\n\n${lines}`, { parse_mode: 'HTML' });
 	});
 
