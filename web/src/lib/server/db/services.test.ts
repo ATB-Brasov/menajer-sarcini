@@ -948,3 +948,165 @@ describe('projects', () => {
 		expect(listed[0].projectTitle).toBe('Campanie');
 	});
 });
+
+describe('phase 2 — tags prefill', () => {
+	let service: TaskService;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	it('prefills tags from the group defaults when none are given', async () => {
+		await service.registerGroup({ chatId: -100123, defaultTags: 'pr, afiș' });
+		const fromGroup = await service.createTask({ title: 'a', groupChatId: -100123 });
+		expect(fromGroup.tags).toEqual(['pr', 'afiș']);
+
+		// explicit tags win over the group defaults
+		const explicit = await service.createTask({
+			title: 'b',
+			groupChatId: -100123,
+			tags: ['altele']
+		});
+		expect(explicit.tags).toEqual(['altele']);
+
+		// web-created tasks get no tags
+		const fromWeb = await service.createTask({ title: 'c' });
+		expect(fromWeb.tags).toEqual([]);
+	});
+});
+
+describe('phase 2 — reminders & event starts', () => {
+	let service: TaskService;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	it('surfaces only tasks whose deadline/start is within 24h', async () => {
+		const in2h = new Date(Date.now() + 2 * 3600_000).toISOString();
+		const in48h = new Date(Date.now() + 48 * 3600_000).toISOString();
+		const soon = await service.createTask({ title: 'curând', deadline: in2h });
+		await service.createTask({ title: 'târziu', deadline: in48h });
+		await service.createTask({ title: 'fără termen' });
+		const event = await service.createTask({ title: 'atelier', kind: 'event', startDate: in2h });
+
+		let due = await service.dueReminders();
+		expect(due.map((t) => t.id).sort()).toEqual([soon.id, event.id].sort());
+		expect(due.find((t) => t.id === event.id)?.kind).toBe('event');
+
+		await service.markReminded(soon.id);
+		due = await service.dueReminders();
+		expect(due.map((t) => t.id)).toEqual([event.id]);
+	});
+
+	it('skips finished, canceled and already-past tasks', async () => {
+		const v = await service.upsertVolunteer({ telegramId: 42 });
+		const past = new Date(Date.now() - 3600_000).toISOString();
+		const in2h = new Date(Date.now() + 2 * 3600_000).toISOString();
+
+		const done = await service.createTask({ title: 'gata', deadline: in2h });
+		await service.claimTask(done.id, v.id);
+		await service.finishTask(done.id, v.id);
+		const canceled = await service.createTask({ title: 'anulat', deadline: in2h });
+		await service.setStatus(canceled.id, 'canceled');
+		await service.createTask({ title: 'expirat', deadline: past });
+
+		expect(await service.dueReminders()).toEqual([]);
+	});
+
+	it('flips due events to working, leaving other tasks alone', async () => {
+		const past = new Date(Date.now() - 3600_000).toISOString();
+		const future = new Date(Date.now() + 3600_000).toISOString();
+
+		const event = await service.createTask({ title: 'atelier', kind: 'event', startDate: past });
+		const futureEvent = await service.createTask({
+			title: 'viitor',
+			kind: 'event',
+			startDate: future
+		});
+		const deliverable = await service.createTask({ title: 'sarcină', startDate: past });
+
+		expect(await service.startDueEvents()).toBe(1);
+
+		const listed = await service.listTasks();
+		const byId = new Map(listed.map((t) => [t.id, t]));
+		expect(byId.get(event.id)?.status).toBe('working');
+		expect(byId.get(event.id)?.startedAt).not.toBeNull();
+		expect(byId.get(futureEvent.id)?.status).toBe('idle');
+		expect(byId.get(deliverable.id)?.status).toBe('idle');
+	});
+});
+
+describe('phase 2 — notifications', () => {
+	let service: TaskService;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	async function owner() {
+		await service.bootstrapOwner(1);
+		return (await service.getVolunteerByTelegramId(1))!;
+	}
+
+	it('notifies project followers on task creation and assignment', async () => {
+		const admin = await owner();
+		const follower = await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
+		const project = await service.createProject({ title: 'Campanie' }, admin.id);
+		await service.followProject(project.id, follower.id);
+
+		// creation notifies the follower, not the actor
+		const task = await service.createTask({ title: 'afiș', projectId: project.id }, admin.id);
+		let pending = await service.pendingNotifications();
+		expect(pending).toHaveLength(1);
+		expect(pending[0].telegramId).toBe(42);
+		expect(pending[0].text).toContain('afiș');
+		expect(pending[0].text).toContain('Campanie');
+
+		// claiming notifies the follower, not the assignee
+		await service.markNotificationsSent(pending.map((n) => n.id));
+		await service.claimTask(task.id, admin.id);
+		pending = await service.pendingNotifications();
+		expect(pending).toHaveLength(1);
+		expect(pending[0].volunteerId).toBe(follower.id);
+
+		// the in-app log accumulates everything
+		const log = await service.listNotifications(follower.id);
+		expect(log).toHaveLength(2);
+	});
+
+	it('skips Telegram-less volunteers and deduplicates nothing silently', async () => {
+		const admin = await owner();
+		const webOnly = await service.createAccount({ email: 'ana@example.com' });
+		const project = await service.createProject({ title: 'Campanie' }, admin.id);
+		await service.followProject(project.id, webOnly.volunteer.id);
+
+		await service.createTask({ title: 'afiș', projectId: project.id }, admin.id);
+		// no telegram id → nothing queued, nothing deliverable
+		expect(await service.pendingNotifications()).toEqual([]);
+		expect(await service.listNotifications(webOnly.volunteer.id)).toEqual([]);
+	});
+
+	it('non-project tasks never enqueue notifications', async () => {
+		const admin = await owner();
+		const follower = await service.upsertVolunteer({ telegramId: 42 });
+		const project = await service.createProject({ title: 'Campanie' }, admin.id);
+		await service.followProject(project.id, follower.id);
+
+		const plain = await service.createTask({ title: 'afară din proiect' }, admin.id);
+		await service.claimTask(plain.id, admin.id);
+		expect(await service.pendingNotifications()).toEqual([]);
+	});
+});

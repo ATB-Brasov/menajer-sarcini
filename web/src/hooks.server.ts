@@ -5,6 +5,7 @@ import { runMigrations } from '$lib/server/db/migrate';
 import { TaskService } from '$lib/server/core/services';
 import { SESSION_COOKIE } from '$lib/server/session';
 import { createBot } from '$lib/server/bot/bot';
+import { createScheduledJobs } from '$lib/server/bot/jobs';
 import { setupBotUi } from '$lib/server/bot/setup';
 
 let started = false;
@@ -47,6 +48,14 @@ export async function init(): Promise<void> {
 			onStart: (me) => console.log(`[bot] polling as @${me.username}`)
 		});
 		bot.catch((err) => console.error('[bot] error:', err.error));
+
+		// Scheduled maintenance: event start flips, 24h reminders, notification
+		// DMs. One pass at boot, then every minute; unref'd so it never holds
+		// the process open on shutdown.
+		const jobs = createScheduledJobs(bot, service);
+		const runJobs = () => jobs.run().catch((err) => console.error('[jobs] error:', err));
+		void runJobs();
+		setInterval(runJobs, 60_000).unref();
 	}
 }
 

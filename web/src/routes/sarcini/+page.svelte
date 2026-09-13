@@ -26,18 +26,36 @@
 	};
 
 	let filter = $state<Filter>('active');
+	let tag = $state<string | null>(null);
+
+	/** All tags in use, most common first (derived client-side). */
+	const allTags = $derived.by(() => {
+		const entries: [string, number][] = [];
+		for (const t of tasks) {
+			for (const tag of t.tags) {
+				const found = entries.find(([key]) => key === tag);
+				if (found) found[1]++;
+				else entries.push([tag, 1]);
+			}
+		}
+		return entries.sort((a, b) => b[1] - a[1]).map(([t]) => t);
+	});
 
 	const filtered = $derived.by(() => {
-		switch (filter) {
-			case 'active':
-				return tasks.filter((t) => t.status === 'idle' || t.status === 'working');
-			case 'mine':
-				return me ? tasks.filter((t) => t.assigneeIds.includes(me.id)) : [];
-			case 'finished':
-				return tasks.filter((t) => t.status === 'finished');
-			default:
-				return tasks;
-		}
+		const activeTag = tag;
+		const base = (() => {
+			switch (filter) {
+				case 'active':
+					return tasks.filter((t) => t.status === 'idle' || t.status === 'working');
+				case 'mine':
+					return me ? tasks.filter((t) => t.assigneeIds.includes(me.id)) : [];
+				case 'finished':
+					return tasks.filter((t) => t.status === 'finished');
+				default:
+					return tasks;
+			}
+		})();
+		return activeTag === null ? base : base.filter((t) => t.tags.includes(activeTag));
 	});
 
 	async function act(id: number, action: (id: number) => Promise<unknown>) {
@@ -75,6 +93,27 @@
 		</button>
 	{/each}
 </div>
+
+{#if allTags.length > 0}
+	<div class="flex gap-2 overflow-x-auto pb-3">
+		<button
+			type="button"
+			class="chip {tag === null ? 'chip-active' : ''}"
+			onclick={() => (tag = null)}
+		>
+			toate tagurile
+		</button>
+		{#each allTags as t (t)}
+			<button
+				type="button"
+				class="chip {tag === t ? 'chip-active' : ''}"
+				onclick={() => (tag = tag === t ? null : t)}
+			>
+				#{t}
+			</button>
+		{/each}
+	</div>
+{/if}
 
 {#if error}
 	<p class="text-danger">{error}</p>

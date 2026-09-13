@@ -221,6 +221,21 @@ export interface PointsEvent {
 	createdAt: string;
 }
 
+/** Human-readable label for a ledger reason. */
+export const POINTS_REASON_LABELS: Record<string, string> = {
+	finish: 'Sarcină terminată',
+	finish_early: 'Sarcină terminată devans'
+};
+
+/** A volunteer notification (project activity), delivered by bot DM + in-app log. */
+export interface AppNotification {
+	id: number;
+	volunteerId: number;
+	text: string;
+	sentAt: string | null;
+	createdAt: string;
+}
+
 /** A registered Telegram group with per-group defaults (department, tags). */
 export interface Group {
 	id: number;

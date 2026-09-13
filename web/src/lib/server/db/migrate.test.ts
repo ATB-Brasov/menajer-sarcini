@@ -19,6 +19,7 @@ describe('runMigrations', () => {
 			'chat_members',
 			'groups',
 			'notes',
+			'notifications',
 			'points_events',
 			'project_followers',
 			'projects',

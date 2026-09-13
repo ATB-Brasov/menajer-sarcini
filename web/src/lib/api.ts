@@ -5,6 +5,7 @@ import {
 	volunteerName,
 	isAdmin,
 	formatDate,
+	type AppNotification,
 	type ChatMemberProfile,
 	type DashboardSummary,
 	type Group,
@@ -133,6 +134,8 @@ export const api = {
 
 	getPoints: () => request<{ points: number; events: PointsEvent[] }>('/api/me/points'),
 
+	myNotifications: () => request<AppNotification[]>('/api/me/notifications'),
+
 	me: () => request<Volunteer>('/api/me'),
 
 	listVolunteers: () => request<Volunteer[]>('/api/volunteers'),
@@ -182,7 +185,9 @@ export const api = {
 		request<Project>('/api/projects', { method: 'POST', body: JSON.stringify(input) }),
 
 	getProject: (id: number) =>
-		request<{ project: Project; tasks: TaskListItem[] }>(`/api/projects/${id}`),
+		request<{ project: Project; followers: Volunteer[]; tasks: TaskListItem[] }>(
+			`/api/projects/${id}`
+		),
 
 	updateProject: (id: number, patch: { title?: string; status?: 'active' | 'archived' }) =>
 		request<Project>(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),

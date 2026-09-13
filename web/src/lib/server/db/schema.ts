@@ -210,6 +210,27 @@ export const projectFollowers = sqliteTable(
 	]
 );
 
+/**
+ * Outbox for volunteer notifications (project activity). The bot's periodic
+ * job drains pending rows into Telegram DMs; `sentAt` stays null until then.
+ * The in-app log on the cont page reads the same rows.
+ */
+export const notifications = sqliteTable(
+	'notifications',
+	{
+		id: integer('id').primaryKey({ autoIncrement: true }),
+		volunteerId: integer('volunteer_id')
+			.notNull()
+			.references(() => volunteers.id),
+		text: text('text').notNull(),
+		sentAt: text('sent_at'),
+		createdAt: text('created_at')
+			.notNull()
+			.$defaultFn(() => new Date().toISOString())
+	},
+	(table) => [index('notifications_volunteer_id_idx').on(table.volunteerId)]
+);
+
 export const sessions = sqliteTable(
 	'sessions',
 	{

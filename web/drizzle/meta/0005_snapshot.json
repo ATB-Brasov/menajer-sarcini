@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "a6f5f878-4bc5-4b78-8d11-e1e82fda9e51",
+  "id": "8a994841-14ca-441c-8b46-ae1f02733d5b",
   "prevId": "a6f5f878-4bc5-4b78-8d11-e1e82fda9e51",
   "tables": {
     "chat_members": {

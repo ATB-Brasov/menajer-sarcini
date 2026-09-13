@@ -2,6 +2,7 @@
 	import { resolve } from '$app/paths';
 	import { invalidateAll } from '$app/navigation';
 	import { api, ApiError, ROLE_LABELS, formatDate } from '$lib/api';
+	import { POINTS_REASON_LABELS, type AppNotification, type PointsEvent } from '$lib/types';
 	import TelegramWidget from '$lib/components/TelegramWidget.svelte';
 	import { haptic, type WidgetUser } from '$lib/telegram';
 
@@ -12,6 +13,25 @@
 	let me = $derived(data.volunteer);
 	let error = $state<string | null>(null);
 	let notice = $state<string | null>(null);
+
+	// --- points ledger + notifications (client-side fetch) ---
+	let events = $state<PointsEvent[]>([]);
+	let notifications = $state<AppNotification[]>([]);
+	let historyLoaded = $state(false);
+
+	$effect(() => {
+		if (!me || historyLoaded) return;
+		historyLoaded = true;
+		void (async () => {
+			try {
+				const [points, notifs] = await Promise.all([api.getPoints(), api.myNotifications()]);
+				events = points.events;
+				notifications = notifs;
+			} catch {
+				// non-critical: the page works without the history
+			}
+		})();
+	});
 
 	// --- change password ---
 	let currentPassword = $state('');
@@ -149,3 +169,31 @@
 </form>
 
 <button class="bg-tg-secondary text-tg-danger mt-4 w-full" onclick={logout}>Deconectare</button>
+
+{#if events.length > 0}
+	<h2 class="text-tg-hint pt-5 pb-2 text-base font-semibold">Istoric puncte</h2>
+	<ul>
+		{#each events as event (event.id)}
+			<li class="border-tg-separator flex items-center gap-2 border-b py-2 text-sm last:border-b-0">
+				<span class="text-tg-success font-semibold">+{event.amount}</span>
+				<span class="min-w-0 flex-1">
+					{POINTS_REASON_LABELS[event.reason] ?? event.reason}
+					<a class="text-tg-link" href={resolve(`/tasks/${event.taskId}`)}>#{event.taskId}</a>
+				</span>
+				<span class="text-hint shrink-0 text-xs">{formatDate(event.createdAt)}</span>
+			</li>
+		{/each}
+	</ul>
+{/if}
+
+{#if notifications.length > 0}
+	<h2 class="text-tg-hint pt-5 pb-2 text-base font-semibold">Notificări</h2>
+	<ul>
+		{#each notifications as notification (notification.id)}
+			<li class="border-tg-separator border-b py-2 text-sm last:border-b-0">
+				<p>{notification.text}</p>
+				<p class="text-hint text-xs">{formatDate(notification.createdAt)}</p>
+			</li>
+		{/each}
+	</ul>
+{/if}

@@ -8,7 +8,7 @@ import {
 } from '$lib/server/api';
 import type { RequestHandler } from './$types';
 
-/** Project details: the project plus its tasks with assignment status. */
+/** Project details: the project, its tasks with assignment status, and its followers. */
 export const GET: RequestHandler = async ({ params, request, locals }) =>
 	handle(async () => {
 		await requireVolunteer(request, locals);
@@ -16,8 +16,15 @@ export const GET: RequestHandler = async ({ params, request, locals }) =>
 		const id = Number(params.id);
 		const project = await service.getProject(id);
 		if (!project) return json({ error: 'project_not_found' }, { status: 404 });
-		const tasks = (await service.listTasks()).filter((t) => t.projectId === id);
-		return json({ project, tasks });
+		const [tasks, followers] = await Promise.all([
+			service.listTasks(),
+			service.listProjectFollowers(id)
+		]);
+		return json({
+			project,
+			followers,
+			tasks: tasks.filter((t) => t.projectId === id)
+		});
 	});
 
 export const PATCH: RequestHandler = async ({ params, request, locals }) =>

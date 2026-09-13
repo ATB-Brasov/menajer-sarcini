@@ -2,7 +2,7 @@
   "version": "6",
   "dialect": "sqlite",
   "id": "9fcc33d6-37a1-417e-910f-86b2486ef3e7",
-  "prevId": "a6f5f878-4bc5-4b78-8d11-e1e82fda9e51",
+  "prevId": "8a994841-14ca-441c-8b46-ae1f02733d5b",
   "tables": {
     "chat_members": {
       "name": "chat_members",

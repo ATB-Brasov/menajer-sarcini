@@ -5,6 +5,7 @@ import {
 	chatMembers,
 	groups,
 	notes,
+	notifications,
 	pointsEvents,
 	projectFollowers,
 	projects,
@@ -19,6 +20,7 @@ import {
 import { generateSessionToken, hashSessionToken, SESSION_TTL_MS } from '$lib/server/session';
 import { hashPassword, verifyPassword } from '$lib/server/password';
 import type {
+	AppNotification,
 	ChatMemberProfile,
 	DashboardSummary,
 	Group,
@@ -34,7 +36,7 @@ import type {
 	TaskUrgency,
 	Volunteer
 } from '$lib/types';
-import { EARLY_BONUS, URGENCY_BASE, isAdmin as isAdminRole } from '$lib/types';
+import { EARLY_BONUS, URGENCY_BASE, isAdmin as isAdminRole, volunteerName } from '$lib/types';
 
 export class ServiceError extends Error {
 	constructor(
@@ -568,6 +570,19 @@ export class TaskService {
 			if (!project) throw new ServiceError('project_not_found', 'Proiectul nu există');
 		}
 
+		// Tasks created in a registered group inherit its default tags unless
+		// the caller specified their own.
+		let tags = input.tags;
+		if ((tags === undefined || tags === null || tags.length === 0) && input.groupChatId != null) {
+			const group = await this.getGroupByChatId(input.groupChatId);
+			const defaults = group?.defaultTags ?? null;
+			if (defaults)
+				tags = defaults
+					.split(',')
+					.map((t) => t.trim())
+					.filter(Boolean);
+		}
+
 		const points = computeWorth(input.urgency ?? 'normal', bonus);
 		const [row] = await this.db
 			.insert(tasks)
@@ -583,7 +598,7 @@ export class TaskService {
 				projectId: input.projectId ?? null,
 				neededAssignees: input.neededAssignees ?? null,
 				requiresApproval: input.requiresApproval ?? false,
-				tags: input.tags?.length ? input.tags.join(',') : null,
+				tags: tags?.length ? tags.join(',') : null,
 				points
 			})
 			.returning();
@@ -592,7 +607,10 @@ export class TaskService {
 			await this.setAssignees(this.db, row.id, input.assigneeIds);
 			await this.maybeStartTask(this.db, row.id);
 		}
-		return toTask(row);
+
+		const task = toTask(row);
+		if (task.projectId) await this.notifyProjectTaskCreated(task, actorId);
+		return task;
 	}
 
 	async updateTask(id: number, actorId: number, patch: TaskPatch): Promise<Task> {
@@ -787,7 +805,7 @@ export class TaskService {
 
 	/** Claiming an open task: direct assignment unless capacity/curation says otherwise. */
 	async claimTask(id: number, volunteerId: number): Promise<Task> {
-		return this.db.transaction(async (tx) => {
+		const result = await this.db.transaction(async (tx) => {
 			const [task] = await tx.select().from(tasks).where(eq(tasks.id, id));
 			if (!task) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
 			if (task.status === 'finished' || task.status === 'canceled')
@@ -819,8 +837,12 @@ export class TaskService {
 					.where(eq(tasks.id, id));
 
 			const [updated] = await tx.select().from(tasks).where(eq(tasks.id, id));
-			return toTask(updated);
+			return { task: toTask(updated), notify: updated.projectId !== null };
 		});
+
+		// Notifications write through this.db, outside the closed transaction.
+		if (result.notify) await this.notifyProjectTaskAssigned(result.task, volunteerId);
+		return result.task;
 	}
 
 	/** Raises a hand on a curated task (admin picks from the pool later). */
@@ -844,7 +866,7 @@ export class TaskService {
 		if (!actor || !isAdminRole(actor.role))
 			throw new ServiceError('forbidden', 'Doar administratorii pot aproba voluntari');
 
-		return this.db.transaction(async (tx) => {
+		const result = await this.db.transaction(async (tx) => {
 			const [task] = await tx.select().from(tasks).where(eq(tasks.id, id));
 			if (!task) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
 
@@ -874,8 +896,11 @@ export class TaskService {
 					.where(eq(tasks.id, id));
 
 			const [updated] = await tx.select().from(tasks).where(eq(tasks.id, id));
-			return toTask(updated);
+			return { task: toTask(updated), notify: updated.projectId !== null };
 		});
+
+		if (result.notify) await this.notifyProjectTaskAssigned(result.task, volunteerId, actorId);
+		return result.task;
 	}
 
 	/** Lists the hand-raise pool of a task (admin view). */
@@ -1156,8 +1181,181 @@ export class TaskService {
 		await this.db.insert(taskAssignees).values({ taskId, volunteerId }).onConflictDoNothing();
 		await this.maybeStartTask(this.db, taskId);
 
-		const [updated] = await this.db.select().from(tasks).where(eq(tasks.id, taskId));
-		return toTask(updated);
+		const updated = toTask((await this.db.select().from(tasks).where(eq(tasks.id, taskId)))[0]);
+		if (updated.projectId) await this.notifyProjectTaskAssigned(updated, volunteerId, actorId);
+		return updated;
+	}
+
+	// --- reminders & scheduled flips ---
+
+	/**
+	 * Open tasks whose reminder is due: a `kind='task'` deadline or a
+	 * `kind='event'` startDate falls within the next 24h, and no reminder was
+	 * sent yet (reminded_at guard). Already-past dates are skipped.
+	 */
+	async dueReminders(): Promise<
+		{
+			id: number;
+			title: string;
+			kind: TaskKind;
+			groupChatId: number | null;
+			deadline: string | null;
+			startDate: string | null;
+		}[]
+	> {
+		const now = Date.now();
+		const in24h = new Date(now + 24 * 3600_000).toISOString();
+		const nowIso = new Date(now).toISOString();
+		const rows = await this.db
+			.select({
+				id: tasks.id,
+				title: tasks.title,
+				kind: tasks.kind,
+				groupChatId: tasks.groupChatId,
+				deadline: tasks.deadline,
+				startDate: tasks.startDate
+			})
+			.from(tasks)
+			.where(
+				and(
+					sql`${tasks.remindedAt} IS NULL`,
+					ne(tasks.status, 'finished'),
+					ne(tasks.status, 'canceled'),
+					sql`((${tasks.kind} = 'task' AND ${tasks.deadline} IS NOT NULL AND ${tasks.deadline} >= ${nowIso} AND ${tasks.deadline} <= ${in24h})
+					OR (${tasks.kind} = 'event' AND ${tasks.startDate} IS NOT NULL AND ${tasks.startDate} >= ${nowIso} AND ${tasks.startDate} <= ${in24h}))`
+				)
+			);
+		return rows.map((r) => ({
+			...r,
+			deadline: toNullableDate(r.deadline),
+			startDate: toNullableDate(r.startDate)
+		}));
+	}
+
+	async markReminded(id: number): Promise<void> {
+		await this.db
+			.update(tasks)
+			.set({ remindedAt: new Date().toISOString() })
+			.where(eq(tasks.id, id));
+	}
+
+	/** Flips event-kind tasks whose scheduled start has passed to working. Returns the count. */
+	async startDueEvents(): Promise<number> {
+		const nowIso = new Date().toISOString();
+		const flipped = await this.db
+			.update(tasks)
+			.set({ status: 'working', startedAt: nowIso })
+			.where(
+				and(
+					eq(tasks.kind, 'event'),
+					eq(tasks.status, 'idle'),
+					sql`${tasks.startDate} IS NOT NULL AND ${tasks.startDate} <= ${nowIso}`
+				)
+			)
+			.returning({ id: tasks.id });
+		return flipped.length;
+	}
+
+	// --- notifications (project activity outbox) ---
+
+	/** Queues a DM for a volunteer; silently skipped for Telegram-less accounts. */
+	async enqueueNotification(volunteerId: number, text: string): Promise<void> {
+		const v = await this.getVolunteer(volunteerId);
+		if (!v?.telegramId) return;
+		await this.db.insert(notifications).values({ volunteerId, text });
+	}
+
+	/** Queues "new task in project" to every follower except the actor. */
+	private async notifyProjectTaskCreated(task: Task, actorId?: number): Promise<void> {
+		if (!task.projectId) return;
+		const project = await this.getProject(task.projectId);
+		if (!project) return;
+		const followers = await this.db
+			.select({ volunteerId: projectFollowers.volunteerId })
+			.from(projectFollowers)
+			.where(eq(projectFollowers.projectId, task.projectId));
+		const text = `📢 Sarcină nouă în «${project.title}»: #${task.id} ${task.title}`;
+		for (const { volunteerId } of followers) {
+			if (volunteerId === actorId) continue;
+			await this.enqueueNotification(volunteerId, text);
+		}
+	}
+
+	/** Queues "task got an assignee" to every follower except the assignee and actor. */
+	private async notifyProjectTaskAssigned(
+		task: Task,
+		assigneeId: number,
+		actorId?: number
+	): Promise<void> {
+		if (!task.projectId) return;
+		const project = await this.getProject(task.projectId);
+		if (!project) return;
+		const who = await this.getVolunteer(assigneeId);
+		const name = who ? volunteerName(who) : `#${assigneeId}`;
+		const followers = await this.db
+			.select({ volunteerId: projectFollowers.volunteerId })
+			.from(projectFollowers)
+			.where(eq(projectFollowers.projectId, task.projectId));
+		const text = `👤 ${name} lucrează la #${task.id} ${task.title} (din «${project.title}»)`;
+		for (const { volunteerId } of followers) {
+			if (volunteerId === assigneeId || volunteerId === actorId) continue;
+			await this.enqueueNotification(volunteerId, text);
+		}
+	}
+
+	/** Pending outbox rows with the Telegram ids needed to deliver them. */
+	async pendingNotifications(): Promise<
+		{ id: number; volunteerId: number; telegramId: number; text: string }[]
+	> {
+		const rows = await this.db
+			.select({
+				id: notifications.id,
+				volunteerId: notifications.volunteerId,
+				telegramId: volunteers.telegramId,
+				text: notifications.text
+			})
+			.from(notifications)
+			.innerJoin(volunteers, eq(notifications.volunteerId, volunteers.id))
+			.where(sql`${notifications.sentAt} IS NULL AND ${volunteers.telegramId} IS NOT NULL`)
+			.orderBy(notifications.id)
+			.limit(20);
+		return rows.filter((r): r is typeof r & { telegramId: number } => r.telegramId !== null);
+	}
+
+	async markNotificationsSent(ids: number[]): Promise<void> {
+		if (ids.length === 0) return;
+		await this.db
+			.update(notifications)
+			.set({ sentAt: new Date().toISOString() })
+			.where(inArray(notifications.id, ids));
+	}
+
+	/** In-app notification log (latest first), regardless of delivery state. */
+	async listNotifications(volunteerId: number): Promise<AppNotification[]> {
+		const rows = await this.db
+			.select()
+			.from(notifications)
+			.where(eq(notifications.volunteerId, volunteerId))
+			.orderBy(desc(notifications.id))
+			.limit(20);
+		return rows.map((r) => ({
+			id: r.id,
+			volunteerId: r.volunteerId,
+			text: r.text,
+			sentAt: toNullableDate(r.sentAt),
+			createdAt: toDate(r.createdAt).toISOString()
+		}));
+	}
+
+	/** Lists a project's followers (for the board's staffing view). */
+	async listProjectFollowers(projectId: number): Promise<Volunteer[]> {
+		const rows = await this.db
+			.select({ volunteer: volunteers })
+			.from(projectFollowers)
+			.innerJoin(volunteers, eq(projectFollowers.volunteerId, volunteers.id))
+			.where(eq(projectFollowers.projectId, projectId))
+			.orderBy(volunteers.id);
+		return rows.map((r) => toVolunteer(r.volunteer));
 	}
 
 	// --- sessions ---
@@ -1200,13 +1398,27 @@ export class TaskService {
 	// --- groups & roster ---
 
 	/** Registers (or updates) a Telegram group in the DB, keyed by chat id. */
-	async registerGroup(input: { chatId: number; title?: string | null }): Promise<Group> {
+	async registerGroup(input: {
+		chatId: number;
+		title?: string | null;
+		department?: string | null;
+		defaultTags?: string | null;
+	}): Promise<Group> {
 		const [row] = await this.db
 			.insert(groups)
-			.values({ chatId: input.chatId, title: input.title ?? null })
+			.values({
+				chatId: input.chatId,
+				title: input.title ?? null,
+				department: input.department ?? null,
+				defaultTags: input.defaultTags ?? null
+			})
 			.onConflictDoUpdate({
 				target: groups.chatId,
-				set: { title: sql`coalesce(excluded.title, ${groups.title})` }
+				set: {
+					title: sql`coalesce(excluded.title, ${groups.title})`,
+					department: sql`coalesce(excluded.department, ${groups.department})`,
+					defaultTags: sql`coalesce(excluded.default_tags, ${groups.defaultTags})`
+				}
 			})
 			.returning();
 		return toGroup(row);
