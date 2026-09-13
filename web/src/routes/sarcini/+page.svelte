@@ -32,7 +32,7 @@
 			case 'active':
 				return tasks.filter((t) => t.status === 'idle' || t.status === 'working');
 			case 'mine':
-				return me ? tasks.filter((t) => t.assigneeId === me.id) : [];
+				return me ? tasks.filter((t) => t.assigneeIds.includes(me.id)) : [];
 			case 'finished':
 				return tasks.filter((t) => t.status === 'finished');
 			default:
@@ -50,7 +50,15 @@
 		}
 	}
 
-	const accept = (id: number) => act(id, api.acceptTask);
+	const accept = (id: number) => act(id, api.claimTask);
+	const hand = async (id: number) => {
+		error = null;
+		try {
+			await api.raiseHand(id);
+		} catch (e) {
+			error = e instanceof Error ? e.message : String(e);
+		}
+	};
 	const finish = (id: number) => act(id, api.finishTask);
 </script>
 
@@ -75,7 +83,7 @@
 {:else}
 	<ul class="flex flex-col gap-2">
 		{#each filtered as task (task.id)}
-			<TaskCard {task} meId={me?.id ?? null} onaccept={accept} onfinish={finish} />
+			<TaskCard {task} meId={me?.id ?? null} onaccept={accept} onfinish={finish} onhand={hand} />
 		{/each}
 	</ul>
 {/if}

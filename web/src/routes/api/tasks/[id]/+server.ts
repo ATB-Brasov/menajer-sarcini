@@ -1,20 +1,28 @@
 import { json, error } from '@sveltejs/kit';
-import { handle, getService, parseBody, requireVolunteer, statusSchema } from '$lib/server/api';
+import { handle, getService, parseBody, requireVolunteer, taskPatchSchema } from '$lib/server/api';
 import { isAdmin } from '$lib/types';
 import type { RequestHandler } from './$types';
 
 export const PATCH: RequestHandler = async ({ params, request, locals }) =>
 	handle(async () => {
 		const volunteer = await requireVolunteer(request, locals);
-		const body = await parseBody(request, statusSchema);
+		const body = await parseBody(request, taskPatchSchema);
 
 		// Field edits are admin-only; status changes keep their own rules
 		// (cancel: admin/owner or assignee — enforced in the service).
 		const fieldEdits = {
 			title: body.title,
 			description: body.description,
-			points: body.points,
-			deadline: body.deadline
+			urgency: body.urgency,
+			kind: body.kind,
+			startDate: body.startDate,
+			deadline: body.deadline,
+			neededAssignees: body.neededAssignees,
+			requiresApproval: body.requiresApproval,
+			bonus: body.bonus,
+			tags: body.tags,
+			projectId: body.projectId,
+			assigneeIds: body.assigneeIds
 		};
 		const hasFieldEdits = Object.values(fieldEdits).some((v) => v !== undefined);
 		if (hasFieldEdits) {

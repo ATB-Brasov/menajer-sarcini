@@ -14,10 +14,22 @@ export const POST: RequestHandler = async ({ request, locals }) =>
 		const volunteer = await requireVolunteer(request, locals);
 		const body = await parseBody(request, createSchema);
 		const task = await getService().createTask(
-			body.title,
-			body.points ?? 1,
-			volunteer.id,
-			body.description || null
+			{
+				title: body.title,
+				description: body.description,
+				urgency: body.urgency,
+				kind: body.kind,
+				startDate: body.startDate,
+				deadline: body.deadline,
+				parentId: body.parentId,
+				projectId: body.projectId,
+				neededAssignees: body.neededAssignees,
+				requiresApproval: body.requiresApproval,
+				bonus: body.bonus,
+				tags: body.tags,
+				assigneeIds: body.assigneeIds
+			},
+			volunteer.id
 		);
 		return json(task, { status: 201 });
 	});

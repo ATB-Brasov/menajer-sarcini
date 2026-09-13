@@ -9,10 +9,13 @@ import {
 	type DashboardSummary,
 	type Group,
 	type Note,
+	type PointsEvent,
+	type Project,
+	type ProjectSummary,
 	type Task,
+	type TaskDetail,
 	type TaskListItem,
 	type TaskStatus,
-	type TaskWithNotes,
 	type Volunteer,
 	type VolunteerRole
 } from '$lib/types';
@@ -62,32 +65,57 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 	return body as T;
 }
 
+export interface CreateTaskInput {
+	title: string;
+	description?: string | null;
+	urgency?: 'low' | 'normal' | 'high';
+	kind?: 'task' | 'event';
+	startDate?: string | null;
+	deadline?: string | null;
+	parentId?: number | null;
+	projectId?: number | null;
+	neededAssignees?: number | null;
+	requiresApproval?: boolean;
+	bonus?: number;
+	tags?: string[];
+	assigneeIds?: number[];
+}
+
+export type TaskPatch = Omit<CreateTaskInput, 'title'> & { title?: string; status?: TaskStatus };
+
 export const api = {
-	dashboard: () => request<{ tasks: TaskListItem[]; summary: DashboardSummary }>('/api/tasks'),
+	listTasks: () => request<{ tasks: TaskListItem[]; summary: DashboardSummary }>('/api/tasks'),
 
-	getTask: (id: number) => request<TaskWithNotes>(`/api/tasks/${id}`),
+	getTask: (id: number) => request<TaskDetail>(`/api/tasks/${id}`),
 
-	createTask: (title: string, points = 1, description?: string) =>
-		request<Task>('/api/tasks', {
+	createTask: (input: CreateTaskInput) =>
+		request<Task>('/api/tasks', { method: 'POST', body: JSON.stringify(input) }),
+
+	updateTask: (id: number, patch: TaskPatch) =>
+		request<Task>(`/api/tasks/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+
+	claimTask: (id: number) => request<Task>(`/api/tasks/${id}/accept`, { method: 'POST' }),
+
+	raiseHand: (id: number) => request<{ ok: boolean }>(`/api/tasks/${id}/hand`, { method: 'POST' }),
+
+	listCandidates: (id: number) => request<Volunteer[]>(`/api/tasks/${id}/candidates`),
+
+	promoteCandidate: (id: number, volunteerId: number) =>
+		request<Task>(`/api/tasks/${id}/candidates`, {
 			method: 'POST',
-			body: JSON.stringify({ title, points, description })
+			body: JSON.stringify({ volunteerId })
 		}),
 
-	updateTask: (
-		id: number,
-		patch: {
-			title?: string;
-			description?: string | null;
-			points?: number;
-			deadline?: string | null;
-		}
-	) =>
-		request<Task>(`/api/tasks/${id}`, {
-			method: 'PATCH',
-			body: JSON.stringify(patch)
+	addDependency: (id: number, blockedById: number) =>
+		request<{ ok: boolean }>(`/api/tasks/${id}/deps`, {
+			method: 'POST',
+			body: JSON.stringify({ blockedById })
 		}),
 
-	acceptTask: (id: number) => request<Task>(`/api/tasks/${id}/accept`, { method: 'POST' }),
+	removeDependency: (id: number, blockedById: number) =>
+		request<{ ok: boolean }>(`/api/tasks/${id}/deps?blockedById=${blockedById}`, {
+			method: 'DELETE'
+		}),
 
 	finishTask: (id: number) => request<Task>(`/api/tasks/${id}/finish`, { method: 'POST' }),
 
@@ -103,7 +131,7 @@ export const api = {
 			body: JSON.stringify({ text })
 		}),
 
-	getPoints: () => request<{ points: number }>('/api/me/points'),
+	getPoints: () => request<{ points: number; events: PointsEvent[] }>('/api/me/points'),
 
 	me: () => request<Volunteer>('/api/me'),
 
@@ -147,6 +175,29 @@ export const api = {
 		}),
 
 	groupMembers: (id: number) => request<ChatMemberProfile[]>(`/api/groups/${id}`),
+
+	listProjects: () => request<ProjectSummary[]>('/api/projects'),
+
+	createProject: (input: { title: string; description?: string }) =>
+		request<Project>('/api/projects', { method: 'POST', body: JSON.stringify(input) }),
+
+	getProject: (id: number) =>
+		request<{ project: Project; tasks: TaskListItem[] }>(`/api/projects/${id}`),
+
+	updateProject: (id: number, patch: { title?: string; status?: 'active' | 'archived' }) =>
+		request<Project>(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+
+	followProject: (id: number) =>
+		request<{ ok: boolean }>(`/api/projects/${id}/follow`, { method: 'POST' }),
+
+	unfollowProject: (id: number) =>
+		request<{ ok: boolean }>(`/api/projects/${id}/follow`, { method: 'DELETE' }),
+
+	preassign: (projectId: number, taskId: number, volunteerId: number) =>
+		request<Task>(`/api/projects/${projectId}/preassign`, {
+			method: 'POST',
+			body: JSON.stringify({ taskId, volunteerId })
+		}),
 
 	login: (identifier: string, password: string) =>
 		request<Volunteer>('/api/auth/login', {
@@ -202,4 +253,4 @@ export {
 	type ChatMemberProfile,
 	type DashboardSummary
 };
-export type { Task, TaskListItem, TaskStatus, TaskWithNotes, Note, Volunteer, VolunteerRole };
+export type { Task, TaskDetail, TaskListItem, TaskStatus, Note, Volunteer, VolunteerRole };

@@ -1,12 +1,20 @@
 <script lang="ts">
 	import { api } from '$lib/api';
 	import { haptic } from '$lib/telegram';
+	import { URGENCY_BASE, type TaskKind, type TaskUrgency } from '$lib/types';
 
 	let { onclose, oncreated }: { onclose: () => void; oncreated: () => Promise<void> } = $props();
 
 	let title = $state('');
-	let points = $state(1);
 	let description = $state('');
+	let kind = $state<TaskKind>('task');
+	let urgency = $state<TaskUrgency>('normal');
+	let bonus = $state(0);
+	let startDate = $state('');
+	let deadline = $state('');
+	let needsCount = $state('');
+	let curated = $state(false);
+	let tags = $state('');
 	let creating = $state(false);
 	let error = $state<string | null>(null);
 	let titleInput = $state<HTMLInputElement | null>(null);
@@ -15,12 +23,29 @@
 		titleInput?.focus();
 	});
 
+	// ISO conversion: datetime-local gives local time without a zone.
+	const toIso = (value: string): string | null => (value ? new Date(value).toISOString() : null);
+
 	async function submit() {
 		if (!title.trim() || creating) return;
 		creating = true;
 		error = null;
 		try {
-			await api.createTask(title.trim(), points || 1, description.trim() || undefined);
+			await api.createTask({
+				title: title.trim(),
+				description: description.trim() || undefined,
+				kind,
+				urgency,
+				bonus,
+				startDate: toIso(startDate),
+				deadline: toIso(deadline),
+				neededAssignees: needsCount ? Number(needsCount) : null,
+				requiresApproval: curated,
+				tags: tags
+					.split(',')
+					.map((t) => t.trim())
+					.filter(Boolean)
+			});
 			haptic('success');
 			await oncreated();
 			onclose();
@@ -46,7 +71,9 @@
 		aria-label="Închide"
 		onclick={onclose}
 	></button>
-	<div class="bg-tg-section relative w-full max-w-md rounded-t-2xl p-4 pb-8">
+	<div
+		class="bg-tg-section relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-2xl p-4 pb-8"
+	>
 		<div class="bg-tg-separator mx-auto mb-3 h-1 w-10 rounded-full"></div>
 		<h2 class="mb-3 text-lg font-bold">Sarcină nouă</h2>
 		<form
@@ -68,10 +95,65 @@
 				placeholder="Descriere (opțional)…"
 				rows={3}
 				maxlength={2000}></textarea>
-			<label class="text-hint flex items-center gap-2 text-sm">
-				Puncte
-				<input class="w-20" type="number" min={1} max={100} bind:value={points} />
+
+			<div class="flex gap-2">
+				<button
+					type="button"
+					class="chip flex-1 {kind === 'task' ? 'chip-active' : ''}"
+					onclick={() => (kind = 'task')}
+				>
+					Sarcină
+				</button>
+				<button
+					type="button"
+					class="chip flex-1 {kind === 'event' ? 'chip-active' : ''}"
+					onclick={() => (kind = 'event')}
+				>
+					Eveniment
+				</button>
+			</div>
+
+			<div class="flex gap-2">
+				{#each ['low', 'normal', 'high'] as u (u)}
+					<button
+						type="button"
+						class="chip flex-1 {urgency === u ? 'chip-active' : ''}"
+						onclick={() => (urgency = u as TaskUrgency)}
+					>
+						{u === 'low' ? 'Scăzută' : u === 'normal' ? 'Normală' : 'Urgentă'}
+					</button>
+				{/each}
+			</div>
+
+			<label class="text-hint flex flex-col gap-1 text-sm">
+				{kind === 'event' ? 'Începe (ora evenimentului)' : 'Start (opțional)'}
+				<input type="datetime-local" bind:value={startDate} />
 			</label>
+			<label class="text-hint flex flex-col gap-1 text-sm">
+				{kind === 'event' ? 'Se termină' : 'Termen (opțional)'}
+				<input type="datetime-local" bind:value={deadline} />
+			</label>
+
+			<label class="text-hint flex items-center justify-between gap-2 text-sm">
+				Bonus (multiplu de 5)
+				<input class="w-20" type="number" min={0} max={1000} step={5} bind:value={bonus} />
+			</label>
+			<label class="text-hint flex items-center justify-between gap-2 text-sm">
+				Câți responsabili (gol = nelimitat)
+				<input class="w-20" type="number" min={1} max={50} bind:value={needsCount} />
+			</label>
+			<label class="flex items-center justify-between gap-2 text-sm">
+				Aprobare administrator
+				<input type="checkbox" bind:checked={curated} class="h-4 w-4" />
+			</label>
+			<label class="text-hint flex flex-col gap-1 text-sm">
+				Taguri (separate prin virgulă)
+				<input type="text" bind:value={tags} maxlength={200} placeholder="ex: pr, afiș" />
+			</label>
+
+			<p class="text-hint text-xs">
+				Valoare: {URGENCY_BASE[urgency] + (bonus || 0)} puncte
+			</p>
 			{#if error}
 				<p class="text-danger">{error}</p>
 			{/if}

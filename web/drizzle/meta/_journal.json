@@ -43,6 +43,13 @@
       "when": 1789330000000,
       "tag": "0005_task_group",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1789400000000,
+      "tag": "0006_task_model_v2",
+      "breakpoints": true
     }
   ]
 }

@@ -7,6 +7,27 @@ export const STATUS_LABELS: Record<TaskStatus, string> = {
 	finished: 'Terminat'
 };
 
+export type TaskUrgency = 'low' | 'normal' | 'high';
+
+export const URGENCY_LABELS: Record<TaskUrgency, string> = {
+	low: 'Scăzută',
+	normal: 'Normală',
+	high: 'Urgentă'
+};
+
+/** Deterministic points base per urgency (see PLAN.md §2.6). */
+export const URGENCY_BASE: Record<TaskUrgency, number> = { low: 5, normal: 10, high: 20 };
+
+/** Bonus for finishing a deadline-bound deliverable early. */
+export const EARLY_BONUS = 5;
+
+export type TaskKind = 'task' | 'event';
+
+export const KIND_LABELS: Record<TaskKind, string> = {
+	task: 'Sarcină',
+	event: 'Eveniment'
+};
+
 export type VolunteerRole = 'owner' | 'admin' | 'volunteer';
 
 export const ROLE_LABELS: Record<VolunteerRole, string> = {
@@ -63,21 +84,85 @@ export interface Task {
 	title: string;
 	description: string | null;
 	status: TaskStatus;
+	/** Stored worth (base + bonus); overwritten with the final award at finish. */
 	points: number;
+	urgency: TaskUrgency;
+	kind: TaskKind;
+	/** Planned start (deliverable) or scheduled time (event). */
+	startDate: string | null;
+	/** Legacy single assignee (deprecated — see task_assignees). */
 	assigneeId: number | null;
 	/** Telegram chat id where the task was created (null: web/legacy tasks). */
 	groupChatId: number | null;
+	/** Work-breakdown parent (one level max). */
+	parentId: number | null;
+	/** Coordination scope (projects), independent of the hierarchy. */
+	projectId: number | null;
+	/** null = uncapped. */
+	neededAssignees: number | null;
+	requiresApproval: boolean;
+	/** Free-form tags. */
+	tags: string[];
 	deadline: string | null;
 	startedAt: string | null;
 	finishedAt: string | null;
 	createdAt: string;
 }
 
-/** Task as listed on the dashboard, with the assignee's display name. */
+/** The worth of a task before finishing: base + admin bonus. */
+export function taskWorth(t: Pick<Task, 'urgency' | 'points'>): number {
+	return t.points;
+}
+
+/** Final award if finished now: worth + early bonus (deliverables only). */
+export function taskAward(
+	t: Pick<Task, 'urgency' | 'points' | 'kind' | 'deadline'>,
+	finishedAt: Date = new Date()
+): number {
+	const early =
+		t.kind === 'task' && t.deadline && new Date(t.deadline).getTime() > finishedAt.getTime()
+			? EARLY_BONUS
+			: 0;
+	return t.points + early;
+}
+
+/** Task as listed on the dashboard: multi-assignee, blockers, subtask progress. */
 export interface TaskListItem extends Task {
-	assigneeName: string | null;
+	assigneeIds: number[];
+	/** Display names, parallel to assigneeIds. */
+	assigneeNames: string[];
+	/** Open hand-raises for curated tasks. */
+	candidateCount: number;
+	subtaskTotal: number;
+	/** Subtasks not yet finished/canceled. */
+	subtaskOpen: number;
+	/** Open blockers (not finished/canceled). */
+	blockedBy: { id: number; title: string; status: TaskStatus }[];
 	/** Title of the registered group the task came from (null if unknown). */
 	groupTitle: string | null;
+	/** Title of the parent task (null for roots). */
+	parentTitle: string | null;
+	/** Title of the project the task belongs to (null if none). */
+	projectTitle: string | null;
+}
+
+/** Full task-page payload: list data plus notes and the subtask list. */
+export interface TaskDetail extends TaskListItem {
+	notes: Note[];
+	subtasks: Task[];
+}
+
+/** Human-readable points breakdown, e.g. for the task page. */
+export function pointsBreakdown(t: TaskListItem, finishedAt?: string | null): string {
+	const parts = [`${URGENCY_BASE[t.urgency]} bază`];
+	const bonus = t.points - URGENCY_BASE[t.urgency];
+	if (bonus > 0) parts.push(`${bonus} bonus`);
+	const early =
+		t.kind === 'task' && t.deadline && finishedAt && new Date(t.deadline) > new Date(finishedAt)
+			? EARLY_BONUS
+			: 0;
+	if (early > 0) parts.push(`${early} devans`);
+	return parts.join(' + ');
 }
 
 /**
@@ -108,6 +193,32 @@ export interface Note {
 
 export interface TaskWithNotes extends Task {
 	notes: Note[];
+}
+
+/** A coordination layer above tasks: no deliverable, no points. */
+export interface Project {
+	id: number;
+	title: string;
+	description: string | null;
+	createdBy: number | null;
+	status: 'active' | 'archived';
+	createdAt: string;
+}
+
+export interface ProjectSummary extends Project {
+	taskCount: number;
+	followerCount: number;
+	following: boolean;
+}
+
+/** One ledger entry: why a volunteer has the points they have. */
+export interface PointsEvent {
+	id: number;
+	volunteerId: number;
+	taskId: number;
+	amount: number;
+	reason: string;
+	createdAt: string;
 }
 
 /** A registered Telegram group with per-group defaults (department, tags). */

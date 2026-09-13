@@ -1,11 +1,17 @@
 import { randomBytes } from 'node:crypto';
-import { and, desc, eq, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { Db } from '$lib/server/db';
 import {
 	chatMembers,
 	groups,
 	notes,
+	pointsEvents,
+	projectFollowers,
+	projects,
 	sessions,
+	taskAssignees,
+	taskCandidates,
+	taskDeps,
 	tasks,
 	volunteers,
 	type VolunteerRole
@@ -17,13 +23,18 @@ import type {
 	DashboardSummary,
 	Group,
 	Note,
+	PointsEvent,
+	Project,
+	ProjectSummary,
 	Task,
+	TaskDetail,
+	TaskKind,
 	TaskListItem,
 	TaskStatus,
-	TaskWithNotes,
+	TaskUrgency,
 	Volunteer
 } from '$lib/types';
-import { isAdmin as isAdminRole } from '$lib/types';
+import { EARLY_BONUS, URGENCY_BASE, isAdmin as isAdminRole } from '$lib/types';
 
 export class ServiceError extends Error {
 	constructor(
@@ -40,7 +51,16 @@ export class ServiceError extends Error {
 			| 'invalid_password'
 			| 'email_taken'
 			| 'already_linked'
-			| 'group_not_found',
+			| 'group_not_found'
+			| 'project_not_found'
+			| 'approval_required'
+			| 'task_full'
+			| 'not_curated'
+			| 'not_candidate'
+			| 'subtasks_open'
+			| 'dependency_cycle'
+			| 'subtask_depth'
+			| 'invalid_points',
 		message: string
 	) {
 		super(message);
@@ -58,6 +78,15 @@ function toNullableDate(value: Date | string | null): string | null {
 	return value ? toDate(value).toISOString() : null;
 }
 
+function parseTags(value: string | null): string[] {
+	return value
+		? value
+				.split(',')
+				.map((t) => t.trim())
+				.filter(Boolean)
+		: [];
+}
+
 function toTask(row: typeof tasks.$inferSelect): Task {
 	return {
 		id: row.id,
@@ -65,13 +94,63 @@ function toTask(row: typeof tasks.$inferSelect): Task {
 		description: row.description,
 		status: row.status,
 		points: row.points,
+		urgency: row.urgency,
+		kind: row.kind,
+		startDate: toNullableDate(row.startDate),
 		assigneeId: row.assigneeId,
 		groupChatId: row.groupChatId,
+		parentId: row.parentId,
+		projectId: row.projectId,
+		neededAssignees: row.neededAssignees,
+		requiresApproval: row.requiresApproval,
+		tags: parseTags(row.tags),
 		deadline: toNullableDate(row.deadline),
 		startedAt: toNullableDate(row.startedAt),
 		finishedAt: toNullableDate(row.finishedAt),
 		createdAt: toDate(row.createdAt).toISOString()
 	};
+}
+
+/** Deterministic worth: base(urgency) + manual bonus. */
+export function computeWorth(urgency: TaskUrgency, bonus: number): number {
+	return URGENCY_BASE[urgency] + bonus;
+}
+
+/** Input for task creation/edition (admin-facing). */
+export interface TaskInput {
+	title: string;
+	description?: string | null;
+	groupChatId?: number | null;
+	urgency?: TaskUrgency;
+	kind?: TaskKind;
+	startDate?: string | null;
+	deadline?: string | null;
+	parentId?: number | null;
+	projectId?: number | null;
+	neededAssignees?: number | null;
+	requiresApproval?: boolean;
+	/** Admin bonus on top of the urgency base; ≥ 0, multiple of 5. */
+	bonus?: number;
+	tags?: string[] | null;
+	/** Admin preassignment (also used for project preassign). */
+	assigneeIds?: number[];
+}
+
+/** Patch for task edition — only provided keys change. */
+export interface TaskPatch {
+	title?: string;
+	description?: string | null;
+	urgency?: TaskUrgency;
+	kind?: TaskKind;
+	startDate?: string | null;
+	deadline?: string | null;
+	parentId?: number | null;
+	neededAssignees?: number | null;
+	requiresApproval?: boolean;
+	bonus?: number;
+	tags?: string[] | null;
+	projectId?: number | null;
+	assigneeIds?: number[];
 }
 
 function toNote(row: typeof notes.$inferSelect): Note {
@@ -121,6 +200,28 @@ function toChatMember(row: typeof chatMembers.$inferSelect): ChatMemberProfile {
 		username: row.username,
 		status: row.status,
 		updatedAt: toDate(row.updatedAt).toISOString()
+	};
+}
+
+function toProject(row: typeof projects.$inferSelect): Project {
+	return {
+		id: row.id,
+		title: row.title,
+		description: row.description,
+		createdBy: row.createdBy,
+		status: row.status,
+		createdAt: toDate(row.createdAt).toISOString()
+	};
+}
+
+function toPointsEvent(row: typeof pointsEvents.$inferSelect): PointsEvent {
+	return {
+		id: row.id,
+		volunteerId: row.volunteerId,
+		taskId: row.taskId,
+		amount: row.amount,
+		reason: row.reason,
+		createdAt: toDate(row.createdAt).toISOString()
 	};
 }
 
@@ -399,82 +500,238 @@ export class TaskService {
 
 	// --- tasks ---
 
-	async createTask(
-		title: string,
-		points = 1,
-		actorId?: number,
-		description?: string | null,
-		groupChatId?: number | null
-	): Promise<Task> {
+	/** Validates the admin bonus: ≥ 0 and a multiple of 5. */
+	private assertBonus(bonus: number): void {
+		if (!Number.isInteger(bonus) || bonus < 0 || bonus % 5 !== 0)
+			throw new ServiceError('invalid_points', 'Bonusul trebuie să fie multiplu de 5, minim 0');
+	}
+
+	/** Replaces the assignee set of a task (admin preassignment). */
+	private async setAssignees(tx: Db, taskId: number, assigneeIds: number[]): Promise<void> {
+		const unique = [...new Set(assigneeIds)];
+		for (const id of unique) {
+			const v = await this.getVolunteer(id);
+			if (!v) throw new ServiceError('volunteer_not_found', `Voluntarul ${id} nu există`);
+		}
+		await tx.delete(taskAssignees).where(eq(taskAssignees.taskId, taskId));
+		if (unique.length > 0)
+			await tx.insert(taskAssignees).values(unique.map((volunteerId) => ({ taskId, volunteerId })));
+	}
+
+	/** kind='task' tasks start working on the first confirmed assignee. */
+	private async maybeStartTask(tx: Db, taskId: number): Promise<void> {
+		const [row] = await tx.select().from(tasks).where(eq(tasks.id, taskId));
+		if (!row || row.kind !== 'task' || row.status !== 'idle') return;
+		const [{ count }] = await tx
+			.select({ count: sql<number>`count(*)` })
+			.from(taskAssignees)
+			.where(eq(taskAssignees.taskId, taskId));
+		if (count > 0)
+			await tx
+				.update(tasks)
+				.set({ status: 'working', startedAt: new Date().toISOString() })
+				.where(and(eq(tasks.id, taskId), eq(tasks.status, 'idle')));
+	}
+
+	/** Rejects a parent that would break the one-level cap (see PLAN.md §2.5). */
+	private async assertSubtaskDepth(taskId: number | null, parentId: number): Promise<void> {
+		const [parent] = await this.db.select().from(tasks).where(eq(tasks.id, parentId));
+		if (!parent) throw new ServiceError('task_not_found', `Sarcina părinte ${parentId} nu există`);
+		if (parent.parentId !== null)
+			throw new ServiceError('subtask_depth', 'Sarcinile pot avea un singur nivel de sub-sarcini');
+		if (taskId !== null) {
+			const [child] = await this.db
+				.select({ id: tasks.id })
+				.from(tasks)
+				.where(and(eq(tasks.parentId, taskId), ne(tasks.id, parentId)))
+				.limit(1);
+			if (child)
+				throw new ServiceError(
+					'subtask_depth',
+					'Sarcina are deja sub-sarcini și nu poate deveni ea însăși sub-sarcină'
+				);
+		}
+	}
+
+	async createTask(input: TaskInput, actorId?: number): Promise<Task> {
 		if (actorId !== undefined) {
 			const actor = await this.getVolunteer(actorId);
 			if (!actor || !isAdminRole(actor.role))
 				throw new ServiceError('forbidden', 'Doar administratorii pot crea sarcini');
 		}
+
+		const bonus = input.bonus ?? 0;
+		this.assertBonus(bonus);
+		if (input.parentId != null) await this.assertSubtaskDepth(null, input.parentId);
+		if (input.projectId != null) {
+			const project = await this.getProject(input.projectId);
+			if (!project) throw new ServiceError('project_not_found', 'Proiectul nu există');
+		}
+
+		const points = computeWorth(input.urgency ?? 'normal', bonus);
 		const [row] = await this.db
 			.insert(tasks)
-			.values({ title, points, description, groupChatId: groupChatId ?? null })
+			.values({
+				title: input.title,
+				description: input.description ?? null,
+				groupChatId: input.groupChatId ?? null,
+				urgency: input.urgency ?? 'normal',
+				kind: input.kind ?? 'task',
+				startDate: input.startDate ?? null,
+				deadline: input.deadline ?? null,
+				parentId: input.parentId ?? null,
+				projectId: input.projectId ?? null,
+				neededAssignees: input.neededAssignees ?? null,
+				requiresApproval: input.requiresApproval ?? false,
+				tags: input.tags?.length ? input.tags.join(',') : null,
+				points
+			})
 			.returning();
+
+		if (input.assigneeIds?.length) {
+			await this.setAssignees(this.db, row.id, input.assigneeIds);
+			await this.maybeStartTask(this.db, row.id);
+		}
 		return toTask(row);
 	}
 
-	/** Admin-only edits of task fields (title, description, points, deadline). */
-	async updateTask(
-		id: number,
-		actorId: number,
-		patch: {
-			title?: string;
-			description?: string | null;
-			points?: number;
-			deadline?: string | null;
-		}
-	): Promise<Task> {
+	async updateTask(id: number, actorId: number, patch: TaskPatch): Promise<Task> {
 		const actor = await this.getVolunteer(actorId);
 		if (!actor || !isAdminRole(actor.role))
 			throw new ServiceError('forbidden', 'Doar administratorii pot modifica sarcini');
 
-		const [row] = await this.db.update(tasks).set(patch).where(eq(tasks.id, id)).returning();
-		if (!row) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
+		const [existing] = await this.db.select().from(tasks).where(eq(tasks.id, id));
+		if (!existing) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
+
+		const bonus = patch.bonus ?? existing.points - URGENCY_BASE[existing.urgency];
+		if (patch.bonus !== undefined) this.assertBonus(patch.bonus);
+		const urgency = patch.urgency ?? existing.urgency;
+
+		if (patch.parentId !== undefined && patch.parentId !== null)
+			await this.assertSubtaskDepth(id, patch.parentId);
+
+		const [row] = await this.db
+			.update(tasks)
+			.set({
+				title: patch.title,
+				description: patch.description,
+				urgency,
+				kind: patch.kind,
+				startDate: patch.startDate,
+				deadline: patch.deadline,
+				parentId: patch.parentId,
+				projectId: patch.projectId,
+				neededAssignees: patch.neededAssignees,
+				requiresApproval: patch.requiresApproval,
+				tags:
+					patch.tags === undefined
+						? undefined
+						: patch.tags && patch.tags.length > 0
+							? patch.tags.join(',')
+							: null,
+				// Worth is always base(urgency) + bonus; never a hierarchy term.
+				points: computeWorth(urgency, bonus)
+			})
+			.where(eq(tasks.id, id))
+			.returning();
+
+		if (patch.assigneeIds !== undefined) {
+			await this.setAssignees(this.db, id, patch.assigneeIds);
+			await this.maybeStartTask(this.db, id);
+		}
 		return toTask(row);
 	}
 
+	/** Assembles list items (assignees, blockers, progress) around raw task rows. */
+	private async assembleListItems(rows: (typeof tasks.$inferSelect)[]): Promise<TaskListItem[]> {
+		if (rows.length === 0) return [];
+		const ids = rows.map((r) => r.id);
+
+		const [assigneeRows, depRows, candidateRows, groupRows, projectRows, allRows] =
+			await Promise.all([
+				this.db
+					.select({
+						taskId: taskAssignees.taskId,
+						volunteerId: taskAssignees.volunteerId,
+						firstName: volunteers.firstName,
+						lastName: volunteers.lastName
+					})
+					.from(taskAssignees)
+					.innerJoin(volunteers, eq(taskAssignees.volunteerId, volunteers.id))
+					.where(inArray(taskAssignees.taskId, ids)),
+				this.db
+					.select({
+						taskId: taskDeps.taskId,
+						id: tasks.id,
+						title: tasks.title,
+						status: tasks.status
+					})
+					.from(taskDeps)
+					.innerJoin(tasks, eq(taskDeps.blockedById, tasks.id))
+					.where(inArray(taskDeps.taskId, ids)),
+				this.db
+					.select({ taskId: taskCandidates.taskId, count: sql<number>`count(*)` })
+					.from(taskCandidates)
+					.where(inArray(taskCandidates.taskId, ids))
+					.groupBy(taskCandidates.taskId),
+				this.db.select({ chatId: groups.chatId, title: groups.title }).from(groups),
+				this.db.select({ id: projects.id, title: projects.title }).from(projects),
+				this.db
+					.select({
+						id: tasks.id,
+						parentId: tasks.parentId,
+						status: tasks.status,
+						title: tasks.title
+					})
+					.from(tasks)
+				// allRows powers subtask progress + parent titles; the parent of a
+				// listed task may fall outside `ids` (e.g. getTask's single row).
+			]);
+
+		const nameById = new Map(
+			assigneeRows.map((r) => [
+				r.volunteerId,
+				[r.firstName, r.lastName].filter(Boolean).join(' ').trim() || `#${r.volunteerId}`
+			])
+		);
+		const groupTitleByChatId = new Map(groupRows.map((g) => [g.chatId, g.title]));
+		const projectTitleById = new Map(projectRows.map((p) => [p.id, p.title]));
+		const candidatesByTask = new Map(candidateRows.map((c) => [c.taskId, c.count]));
+		const subtaskStats = new Map<number, { total: number; open: number }>();
+		for (const r of allRows) {
+			if (r.parentId === null) continue;
+			const stat = subtaskStats.get(r.parentId) ?? { total: 0, open: 0 };
+			stat.total++;
+			if (r.status !== 'finished' && r.status !== 'canceled') stat.open++;
+			subtaskStats.set(r.parentId, stat);
+		}
+
+		return rows.map((row) => {
+			const taskAssigneeRows = assigneeRows.filter((a) => a.taskId === row.id);
+			const blockers = depRows
+				.filter((d) => d.taskId === row.id && d.status !== 'finished' && d.status !== 'canceled')
+				.map((d) => ({ id: d.id, title: d.title, status: d.status }));
+			const parent = row.parentId === null ? null : allRows.find((r) => r.id === row.parentId);
+			return {
+				...toTask(row),
+				assigneeIds: taskAssigneeRows.map((a) => a.volunteerId),
+				assigneeNames: taskAssigneeRows.map(
+					(a) => nameById.get(a.volunteerId) ?? `#${a.volunteerId}`
+				),
+				candidateCount: candidatesByTask.get(row.id) ?? 0,
+				subtaskTotal: subtaskStats.get(row.id)?.total ?? 0,
+				subtaskOpen: subtaskStats.get(row.id)?.open ?? 0,
+				blockedBy: blockers,
+				groupTitle: row.groupChatId ? (groupTitleByChatId.get(row.groupChatId) ?? null) : null,
+				parentTitle: parent?.title ?? null,
+				projectTitle: row.projectId ? (projectTitleById.get(row.projectId) ?? null) : null
+			};
+		});
+	}
+
 	async listTasks(): Promise<TaskListItem[]> {
-		const rows = await this.db
-			.select({
-				id: tasks.id,
-				title: tasks.title,
-				description: tasks.description,
-				status: tasks.status,
-				points: tasks.points,
-				assigneeId: tasks.assigneeId,
-				groupChatId: tasks.groupChatId,
-				deadline: tasks.deadline,
-				startedAt: tasks.startedAt,
-				finishedAt: tasks.finishedAt,
-				createdAt: tasks.createdAt,
-				firstName: volunteers.firstName,
-				lastName: volunteers.lastName,
-				groupTitle: groups.title
-			})
-			.from(tasks)
-			.leftJoin(volunteers, eq(tasks.assigneeId, volunteers.id))
-			.leftJoin(groups, eq(tasks.groupChatId, groups.chatId))
-			.orderBy(tasks.id);
-		return rows.map((r) => ({
-			id: r.id,
-			title: r.title,
-			description: r.description,
-			status: r.status,
-			points: r.points,
-			assigneeId: r.assigneeId,
-			groupChatId: r.groupChatId,
-			deadline: r.deadline,
-			startedAt: r.startedAt,
-			finishedAt: r.finishedAt,
-			createdAt: r.createdAt,
-			assigneeName: [r.firstName, r.lastName].filter(Boolean).join(' ').trim() || null,
-			groupTitle: r.groupTitle ?? null
-		}));
+		const rows = await this.db.select().from(tasks).orderBy(tasks.id);
+		return this.assembleListItems(rows);
 	}
 
 	/**
@@ -484,13 +741,14 @@ export class TaskService {
 	 */
 	async getDashboardSummary(volunteerId: number): Promise<DashboardSummary> {
 		const rows = await this.db
-			.select({ status: tasks.status, assigneeId: tasks.assigneeId })
-			.from(tasks);
+			.select({ status: tasks.status })
+			.from(tasks)
+			.innerJoin(taskAssignees, eq(taskAssignees.taskId, tasks.id))
+			.where(eq(taskAssignees.volunteerId, volunteerId));
 		let finished = 0;
 		let total = 0;
 		let inProgress = 0;
 		for (const row of rows) {
-			if (row.assigneeId !== volunteerId) continue;
 			if (row.status === 'canceled') continue;
 			if (row.status === 'finished') finished++;
 			if (row.status === 'working') inProgress++;
@@ -509,63 +767,198 @@ export class TaskService {
 		return { tasks, summary };
 	}
 
-	async getTask(id: number): Promise<TaskWithNotes | null> {
+	async getTask(id: number): Promise<TaskDetail | null> {
 		const [row] = await this.db.select().from(tasks).where(eq(tasks.id, id));
 		if (!row) return null;
 
-		const noteRows = await this.db
-			.select()
-			.from(notes)
-			.where(eq(notes.taskId, id))
-			.orderBy(notes.id);
+		const [noteRows, items] = await Promise.all([
+			this.db.select().from(notes).where(eq(notes.taskId, id)).orderBy(notes.id),
+			this.assembleListItems([row])
+		]);
 
-		return { ...toTask(row), notes: noteRows.map(toNote) };
+		const subtaskRows = await this.db
+			.select()
+			.from(tasks)
+			.where(eq(tasks.parentId, id))
+			.orderBy(tasks.id);
+
+		return { ...items[0], notes: noteRows.map(toNote), subtasks: subtaskRows.map(toTask) };
 	}
 
-	async acceptTask(id: number, volunteerId: number): Promise<Task> {
-		const now = new Date();
-		const updated = await this.db
-			.update(tasks)
-			.set({ status: 'working', assigneeId: volunteerId, startedAt: now.toISOString() })
-			.where(and(eq(tasks.id, id), eq(tasks.status, 'idle')))
-			.returning();
+	/** Claiming an open task: direct assignment unless capacity/curation says otherwise. */
+	async claimTask(id: number, volunteerId: number): Promise<Task> {
+		return this.db.transaction(async (tx) => {
+			const [task] = await tx.select().from(tasks).where(eq(tasks.id, id));
+			if (!task) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
+			if (task.status === 'finished' || task.status === 'canceled')
+				throw new ServiceError('task_not_idle', `Sarcina ${id} nu mai este activă`);
+			if (task.requiresApproval)
+				throw new ServiceError(
+					'approval_required',
+					'Această sarcină necesită aprobarea unui administrator (folosește «Mă ofer»)'
+				);
 
-		if (updated.length === 0) {
-			const [existing] = await this.db.select().from(tasks).where(eq(tasks.id, id));
-			if (!existing) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
-			throw new ServiceError('task_not_idle', `Sarcina ${id} nu mai este liberă`);
-		}
+			const [{ count }] = await tx
+				.select({ count: sql<number>`count(*)` })
+				.from(taskAssignees)
+				.where(eq(taskAssignees.taskId, id));
+			if (task.neededAssignees !== null && count >= task.neededAssignees)
+				throw new ServiceError('task_full', 'Sarcina are deja toți responsabilii ocupați');
 
-		return toTask(updated[0]);
+			await tx.insert(taskAssignees).values({ taskId: id, volunteerId }).onConflictDoNothing();
+			await tx
+				.delete(taskCandidates)
+				.where(and(eq(taskCandidates.taskId, id), eq(taskCandidates.volunteerId, volunteerId)));
+
+			// Deliverables start working on the first confirmed assignee; events
+			// wait for their scheduled start (see PLAN.md §2.2).
+			if (task.kind === 'task' && task.status === 'idle')
+				await tx
+					.update(tasks)
+					.set({ status: 'working', startedAt: new Date().toISOString() })
+					.where(eq(tasks.id, id));
+
+			const [updated] = await tx.select().from(tasks).where(eq(tasks.id, id));
+			return toTask(updated);
+		});
+	}
+
+	/** Raises a hand on a curated task (admin picks from the pool later). */
+	async raiseHand(id: number, volunteerId: number): Promise<void> {
+		const [task] = await this.db.select().from(tasks).where(eq(tasks.id, id));
+		if (!task) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
+		if (task.status === 'finished' || task.status === 'canceled')
+			throw new ServiceError('task_not_idle', `Sarcina ${id} nu mai este activă`);
+		if (!task.requiresApproval)
+			throw new ServiceError(
+				'not_curated',
+				'Această sarcină nu necesită aprobare — poți lua-o direct'
+			);
+
+		await this.db.insert(taskCandidates).values({ taskId: id, volunteerId }).onConflictDoNothing();
+	}
+
+	/** Admin moves a candidate into the assignee set. */
+	async promoteCandidate(id: number, volunteerId: number, actorId: number): Promise<Task> {
+		const actor = await this.getVolunteer(actorId);
+		if (!actor || !isAdminRole(actor.role))
+			throw new ServiceError('forbidden', 'Doar administratorii pot aproba voluntari');
+
+		return this.db.transaction(async (tx) => {
+			const [task] = await tx.select().from(tasks).where(eq(tasks.id, id));
+			if (!task) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
+
+			const [candidate] = await tx
+				.select()
+				.from(taskCandidates)
+				.where(and(eq(taskCandidates.taskId, id), eq(taskCandidates.volunteerId, volunteerId)));
+			if (!candidate)
+				throw new ServiceError('not_candidate', 'Voluntarul nu este în lista de interesați');
+
+			const [{ count }] = await tx
+				.select({ count: sql<number>`count(*)` })
+				.from(taskAssignees)
+				.where(eq(taskAssignees.taskId, id));
+			if (task.neededAssignees !== null && count >= task.neededAssignees)
+				throw new ServiceError('task_full', 'Sarcina are deja toți responsabilii ocupați');
+
+			await tx.insert(taskAssignees).values({ taskId: id, volunteerId }).onConflictDoNothing();
+			await tx
+				.delete(taskCandidates)
+				.where(and(eq(taskCandidates.taskId, id), eq(taskCandidates.volunteerId, volunteerId)));
+
+			if (task.kind === 'task' && task.status === 'idle')
+				await tx
+					.update(tasks)
+					.set({ status: 'working', startedAt: new Date().toISOString() })
+					.where(eq(tasks.id, id));
+
+			const [updated] = await tx.select().from(tasks).where(eq(tasks.id, id));
+			return toTask(updated);
+		});
+	}
+
+	/** Lists the hand-raise pool of a task (admin view). */
+	async listCandidates(id: number): Promise<Volunteer[]> {
+		const rows = await this.db
+			.select({ volunteer: volunteers })
+			.from(taskCandidates)
+			.innerJoin(volunteers, eq(taskCandidates.volunteerId, volunteers.id))
+			.where(eq(taskCandidates.taskId, id))
+			.orderBy(taskCandidates.createdAt);
+		return rows.map((r) => toVolunteer(r.volunteer));
 	}
 
 	async finishTask(id: number, volunteerId: number): Promise<Task> {
 		const now = new Date();
 		const result = await this.db.transaction(async (tx) => {
-			const updated = await tx
-				.update(tasks)
-				.set({ status: 'finished', finishedAt: now.toISOString() })
+			const [task] = await tx.select().from(tasks).where(eq(tasks.id, id));
+			if (!task) return null;
+
+			if (task.status === 'finished' || task.status === 'canceled')
+				return 'task_not_working' as const;
+			// Deliverables must be started; events can be closed from idle
+			// (attendance is recorded even before the flip job exists).
+			if (task.kind === 'task' && task.status !== 'working') return 'task_not_working' as const;
+
+			const assignees = await tx
+				.select({ volunteerId: taskAssignees.volunteerId })
+				.from(taskAssignees)
+				.where(eq(taskAssignees.taskId, id));
+			if (!assignees.some((a) => a.volunteerId === volunteerId)) return 'not_assignee' as const;
+
+			// Hard gate: a parent finishes only when all its subtasks are closed.
+			const openChildren = await tx
+				.select({ count: sql<number>`count(*)` })
+				.from(tasks)
 				.where(
-					and(eq(tasks.id, id), eq(tasks.status, 'working'), eq(tasks.assigneeId, volunteerId))
-				)
+					and(eq(tasks.parentId, id), ne(tasks.status, 'finished'), ne(tasks.status, 'canceled'))
+				);
+			if (openChildren[0].count > 0) return 'subtasks_open' as const;
+
+			const finishedAt = now.toISOString();
+			const early =
+				task.kind === 'task' &&
+				task.deadline !== null &&
+				new Date(task.deadline).getTime() > now.getTime()
+					? EARLY_BONUS
+					: 0;
+			const award = task.points + early;
+
+			const [updated] = await tx
+				.update(tasks)
+				.set({ status: 'finished', finishedAt, points: award })
+				.where(eq(tasks.id, id))
 				.returning();
 
-			if (updated.length === 0) return null;
+			// Full award to every assignee, each with their own ledger entry.
+			for (const { volunteerId: vid } of assignees) {
+				await tx.insert(pointsEvents).values({
+					volunteerId: vid,
+					taskId: id,
+					amount: award,
+					reason: early > 0 ? 'finish_early' : 'finish'
+				});
+				await tx
+					.update(volunteers)
+					.set({ points: sql`${volunteers.points} + ${award}` })
+					.where(eq(volunteers.id, vid));
+			}
 
-			await tx
-				.update(volunteers)
-				.set({ points: sql`${volunteers.points} + ${updated[0].points}` })
-				.where(eq(volunteers.id, volunteerId));
-
-			return updated[0];
+			return updated;
 		});
 
-		if (!result) {
+		if (!result || typeof result === 'string') {
 			const [existing] = await this.db.select().from(tasks).where(eq(tasks.id, id));
 			if (!existing) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
-			if (existing.status !== 'working')
-				throw new ServiceError('task_not_working', `Sarcina ${id} nu este în lucru`);
-			throw new ServiceError('not_assignee', 'Sarcina nu este asignată ție');
+			if (result === 'not_assignee')
+				throw new ServiceError('not_assignee', 'Sarcina nu este asignată ție');
+			if (result === 'subtasks_open')
+				throw new ServiceError(
+					'subtasks_open',
+					'Sarcina are sub-sarcini neterminate — termină-le pe toate mai întâi'
+				);
+			throw new ServiceError('task_not_working', `Sarcina ${id} nu este în lucru`);
 		}
 
 		return toTask(result);
@@ -577,6 +970,20 @@ export class TaskService {
 			.from(volunteers)
 			.where(eq(volunteers.id, volunteerId));
 		return row?.points ?? 0;
+	}
+
+	/** Points total plus the ledger that explains it. */
+	async getPointsHistory(volunteerId: number): Promise<{ points: number; events: PointsEvent[] }> {
+		const [points, eventRows] = await Promise.all([
+			this.getPoints(volunteerId),
+			this.db
+				.select()
+				.from(pointsEvents)
+				.where(eq(pointsEvents.volunteerId, volunteerId))
+				.orderBy(desc(pointsEvents.id))
+				.limit(50)
+		]);
+		return { points, events: eventRows.map(toPointsEvent) };
 	}
 
 	async addNote(taskId: number, authorId: number | null, text: string): Promise<Note> {
@@ -601,17 +1008,156 @@ export class TaskService {
 		if (!existing) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
 
 		if (actorId !== undefined && status === 'canceled') {
+			const assignees = await this.db
+				.select({ volunteerId: taskAssignees.volunteerId })
+				.from(taskAssignees)
+				.where(eq(taskAssignees.taskId, id));
+			const isAssignee = assignees.some((a) => a.volunteerId === actorId);
 			const actor = await this.getVolunteer(actorId);
-			const canCancel = actor && (isAdminRole(actor.role) || existing.assigneeId === actorId);
+			const canCancel = actor && (isAdminRole(actor.role) || isAssignee);
 			if (!canCancel)
 				throw new ServiceError(
 					'forbidden',
-					'Doar administratorii sau responsabilul pot anula sarcina'
+					'Doar administratorii sau responsabili pot anula sarcina'
 				);
 		}
 
 		const [row] = await this.db.update(tasks).set({ status }).where(eq(tasks.id, id)).returning();
 		return toTask(row);
+	}
+
+	// --- dependencies (blocked-by, soft) ---
+
+	/** Adds a `taskId` blocked-by `blockedById` edge, rejecting cycles. */
+	async addDependency(taskId: number, blockedById: number): Promise<void> {
+		if (taskId === blockedById)
+			throw new ServiceError('dependency_cycle', 'O sarcină nu poate depinde de ea însăși');
+		const [task] = await this.db.select().from(tasks).where(eq(tasks.id, taskId));
+		if (!task) throw new ServiceError('task_not_found', `Sarcina ${taskId} nu există`);
+		const [blocker] = await this.db.select().from(tasks).where(eq(tasks.id, blockedById));
+		if (!blocker) throw new ServiceError('task_not_found', `Sarcina ${blockedById} nu există`);
+
+		// Walk the blocker's own blockers; reaching taskId would close a cycle.
+		let frontier = [blockedById];
+		const seen = new Set<number>([blockedById]);
+		while (frontier.length > 0) {
+			const next: number[] = [];
+			for (const id of frontier) {
+				const ups = await this.db
+					.select({ blockedById: taskDeps.blockedById })
+					.from(taskDeps)
+					.where(eq(taskDeps.taskId, id));
+				for (const { blockedById: up } of ups) {
+					if (up === taskId)
+						throw new ServiceError('dependency_cycle', 'Această dependență ar crea un ciclu');
+					if (!seen.has(up)) {
+						seen.add(up);
+						next.push(up);
+					}
+				}
+			}
+			frontier = next;
+		}
+
+		await this.db.insert(taskDeps).values({ taskId, blockedById }).onConflictDoNothing();
+	}
+
+	async removeDependency(taskId: number, blockedById: number): Promise<void> {
+		await this.db
+			.delete(taskDeps)
+			.where(and(eq(taskDeps.taskId, taskId), eq(taskDeps.blockedById, blockedById)));
+	}
+
+	// --- projects ---
+
+	async createProject(
+		input: { title: string; description?: string | null },
+		actorId: number
+	): Promise<Project> {
+		const actor = await this.getVolunteer(actorId);
+		if (!actor || !isAdminRole(actor.role))
+			throw new ServiceError('forbidden', 'Doar administratorii pot crea proiecte');
+		const [row] = await this.db
+			.insert(projects)
+			.values({ title: input.title, description: input.description ?? null, createdBy: actorId })
+			.returning();
+		return toProject(row);
+	}
+
+	async listProjects(volunteerId?: number): Promise<ProjectSummary[]> {
+		const [rows, taskCounts, followerCounts, myFollows] = await Promise.all([
+			this.db.select().from(projects).orderBy(projects.id),
+			this.db
+				.select({ projectId: tasks.projectId, count: sql<number>`count(*)` })
+				.from(tasks)
+				.groupBy(tasks.projectId),
+			this.db
+				.select({ projectId: projectFollowers.projectId, count: sql<number>`count(*)` })
+				.from(projectFollowers)
+				.groupBy(projectFollowers.projectId),
+			volunteerId
+				? this.db
+						.select({ projectId: projectFollowers.projectId })
+						.from(projectFollowers)
+						.where(eq(projectFollowers.volunteerId, volunteerId))
+				: Promise.resolve([] as { projectId: number }[])
+		]);
+		const tasksBy = new Map(taskCounts.map((t) => [t.projectId, t.count]));
+		const followersBy = new Map(followerCounts.map((f) => [f.projectId, f.count]));
+		const mine = new Set(myFollows.map((f) => f.projectId));
+		return rows.map((r) => ({
+			...toProject(r),
+			taskCount: tasksBy.get(r.id) ?? 0,
+			followerCount: followersBy.get(r.id) ?? 0,
+			following: mine.has(r.id)
+		}));
+	}
+
+	async getProject(id: number): Promise<Project | null> {
+		const [row] = await this.db.select().from(projects).where(eq(projects.id, id));
+		return row ? toProject(row) : null;
+	}
+
+	async updateProject(
+		id: number,
+		patch: { title?: string; description?: string | null; status?: 'active' | 'archived' }
+	): Promise<Project> {
+		const [row] = await this.db.update(projects).set(patch).where(eq(projects.id, id)).returning();
+		if (!row) throw new ServiceError('project_not_found', `Proiectul ${id} nu există`);
+		return toProject(row);
+	}
+
+	async followProject(projectId: number, volunteerId: number): Promise<void> {
+		const project = await this.getProject(projectId);
+		if (!project) throw new ServiceError('project_not_found', `Proiectul ${projectId} nu există`);
+		await this.db.insert(projectFollowers).values({ projectId, volunteerId }).onConflictDoNothing();
+	}
+
+	async unfollowProject(projectId: number, volunteerId: number): Promise<void> {
+		await this.db
+			.delete(projectFollowers)
+			.where(
+				and(
+					eq(projectFollowers.projectId, projectId),
+					eq(projectFollowers.volunteerId, volunteerId)
+				)
+			);
+	}
+
+	/** Board action: puts a project follower straight onto one of its tasks. */
+	async preassignFollower(taskId: number, volunteerId: number, actorId: number): Promise<Task> {
+		const actor = await this.getVolunteer(actorId);
+		if (!actor || !isAdminRole(actor.role))
+			throw new ServiceError('forbidden', 'Doar administratorii pot asigna voluntari');
+
+		const [task] = await this.db.select().from(tasks).where(eq(tasks.id, taskId));
+		if (!task) throw new ServiceError('task_not_found', `Sarcina ${taskId} nu există`);
+
+		await this.db.insert(taskAssignees).values({ taskId, volunteerId }).onConflictDoNothing();
+		await this.maybeStartTask(this.db, taskId);
+
+		const [updated] = await this.db.select().from(tasks).where(eq(tasks.id, taskId));
+		return toTask(updated);
 	}
 
 	// --- sessions ---

@@ -23,22 +23,24 @@
 
 	/** My tasks not yet completed: working first, then other active, by id. */
 	const statusRank = { working: 0, idle: 1, canceled: 2, finished: 3 } as const;
+	const isMine = (t: (typeof tasks)[number]) => me !== null && t.assigneeIds.includes(me.id);
 	const myActive = $derived(
-		me
-			? tasks
-					.filter((t) => t.assigneeId === me.id && t.status !== 'finished')
-					.sort((a, b) => statusRank[a.status] - statusRank[b.status] || a.id - b.id)
-			: []
+		tasks
+			.filter((t) => isMine(t) && t.status !== 'finished')
+			.sort((a, b) => statusRank[a.status] - statusRank[b.status] || a.id - b.id)
 	);
 	const myFinished = $derived(
-		me
-			? tasks
-					.filter((t) => t.assigneeId === me.id && t.status === 'finished')
-					.sort((a, b) => b.id - a.id)
-			: []
+		tasks.filter((t) => isMine(t) && t.status === 'finished').sort((a, b) => b.id - a.id)
 	);
 	/** Unclaimed tasks, ascending by id (== task number used in /sarcina_<id>). */
-	const available = $derived(tasks.filter((t) => t.status === 'idle' && t.assigneeId === null));
+	const available = $derived(
+		tasks.filter(
+			(t) =>
+				t.status === 'idle' &&
+				!t.requiresApproval &&
+				(t.neededAssignees === null || t.assigneeIds.length < t.neededAssignees)
+		)
+	);
 
 	const listTasks = $derived(tab === 'mine' ? myActive : available);
 
@@ -57,7 +59,15 @@
 		}
 	}
 
-	const accept = (id: number) => act(id, api.acceptTask);
+	const accept = (id: number) => act(id, api.claimTask);
+	const hand = async (id: number) => {
+		error = null;
+		try {
+			await api.raiseHand(id);
+		} catch (e) {
+			error = e instanceof Error ? e.message : String(e);
+		}
+	};
 	const finish = (id: number) => act(id, api.finishTask);
 </script>
 
@@ -112,7 +122,7 @@
 	{:else}
 		<ul class="flex flex-col gap-2 pt-3">
 			{#each listTasks as task (task.id)}
-				<TaskCard {task} meId={me?.id ?? null} onaccept={accept} onfinish={finish} />
+				<TaskCard {task} meId={me?.id ?? null} onaccept={accept} onfinish={finish} onhand={hand} />
 			{/each}
 		</ul>
 	{/if}

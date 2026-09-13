@@ -17,25 +17,27 @@ describe('TaskService', () => {
 	});
 
 	it('creates a task with defaults', async () => {
-		const task = await service.createTask('Cumpărături');
+		const task = await service.createTask({ title: 'Cumpărături' });
 		expect(task.id).toBeGreaterThan(0);
 		expect(task.title).toBe('Cumpărături');
 		expect(task.status).toBe('idle');
-		expect(task.points).toBe(1);
+		expect(task.points).toBe(10); // normal urgency base
+		expect(task.urgency).toBe('normal');
+		expect(task.kind).toBe('task');
 		expect(task.assigneeId).toBeNull();
 	});
 
 	it('lists tasks in id order', async () => {
-		await service.createTask('a');
-		await service.createTask('b');
+		await service.createTask({ title: 'a' });
+		await service.createTask({ title: 'b' });
 		const tasks = await service.listTasks();
 		expect(tasks.map((t) => t.title)).toEqual(['a', 'b']);
 	});
 
 	it('records the creating group on tasks and resolves its title', async () => {
 		await service.registerGroup({ chatId: -100123, title: 'Echipa 1' });
-		const fromChat = await service.createTask('din grup', 1, undefined, null, -100123);
-		const fromWeb = await service.createTask('din web');
+		const fromChat = await service.createTask({ title: 'din grup', groupChatId: -100123 });
+		const fromWeb = await service.createTask({ title: 'din web' });
 		expect(fromChat.groupChatId).toBe(-100123);
 		expect(fromWeb.groupChatId).toBeNull();
 
@@ -48,13 +50,13 @@ describe('TaskService', () => {
 	it('computes the dashboard summary in one pass', async () => {
 		const v = await service.upsertVolunteer({ telegramId: 42 });
 		const other = await service.upsertVolunteer({ telegramId: 43 });
-		const t1 = await service.createTask('a', 2);
-		const t2 = await service.createTask('b');
-		const t3 = await service.createTask('c');
-		await service.acceptTask(t1.id, v.id);
-		await service.acceptTask(t2.id, v.id);
+		const t1 = await service.createTask({ title: 'a' });
+		const t2 = await service.createTask({ title: 'b' });
+		const t3 = await service.createTask({ title: 'c' });
+		await service.claimTask(t1.id, v.id);
+		await service.claimTask(t2.id, v.id);
 		await service.finishTask(t1.id, v.id);
-		await service.acceptTask(t3.id, other.id);
+		await service.claimTask(t3.id, other.id);
 
 		// personal ratio: my finished (1) / my assigned non-canceled (2: t1, t2);
 		// other people's tasks don't count into my totals
@@ -76,66 +78,86 @@ describe('TaskService', () => {
 		expect(await service.getTask(t3.id)).not.toBeNull();
 	});
 
-	it('accepts an idle task and records the assignee', async () => {
+	it('claims an idle task and records the assignee', async () => {
 		const v = await service.upsertVolunteer({ telegramId: 42 });
-		const task = await service.createTask('Curățenie');
-		const accepted = await service.acceptTask(task.id, v.id);
-		expect(accepted.status).toBe('working');
-		expect(accepted.assigneeId).toBe(v.id);
-		expect(accepted.startedAt).not.toBeNull();
+		const task = await service.createTask({ title: 'Curățenie' });
+		const claimed = await service.claimTask(task.id, v.id);
+		expect(claimed.status).toBe('working');
+		expect(claimed.startedAt).not.toBeNull();
+
+		const listed = await service.listTasks();
+		expect(listed.find((t) => t.id === task.id)?.assigneeIds).toEqual([v.id]);
 	});
 
-	it('refuses to accept a task that is not idle', async () => {
+	it('allows multiple assignees on uncapped tasks, enforces capacity', async () => {
 		const v = await service.upsertVolunteer({ telegramId: 42 });
 		const w = await service.upsertVolunteer({ telegramId: 43 });
-		const task = await service.createTask('Curățenie');
-		await service.acceptTask(task.id, v.id);
-		await expect(service.acceptTask(task.id, w.id)).rejects.toMatchObject({
-			code: 'task_not_idle'
+		const open = await service.createTask({ title: 'sortare' });
+		await service.claimTask(open.id, v.id);
+		// uncapped: a second volunteer can join
+		await service.claimTask(open.id, w.id);
+
+		const capped = await service.createTask({ title: 'afis', neededAssignees: 1 });
+		await service.claimTask(capped.id, v.id);
+		await expect(service.claimTask(capped.id, w.id)).rejects.toMatchObject({
+			code: 'task_full'
 		} satisfies Partial<ServiceError>);
 	});
 
-	it('refuses to accept a missing task', async () => {
+	it('refuses claiming a finished task or a missing task', async () => {
 		const v = await service.upsertVolunteer({ telegramId: 42 });
-		await expect(service.acceptTask(999, v.id)).rejects.toMatchObject({
+		const task = await service.createTask({ title: 'x' });
+		await service.claimTask(task.id, v.id);
+		await service.finishTask(task.id, v.id);
+		await expect(service.claimTask(task.id, v.id)).rejects.toMatchObject({
+			code: 'task_not_idle'
+		} satisfies Partial<ServiceError>);
+		await expect(service.claimTask(999, v.id)).rejects.toMatchObject({
 			code: 'task_not_found'
 		} satisfies Partial<ServiceError>);
 	});
 
-	it('finishes a working task, awards points to the assignee', async () => {
+	it('finishes a working task, awards points and writes the ledger', async () => {
 		const v = await service.upsertVolunteer({ telegramId: 42 });
-		const task = await service.createTask('Plimbare câine', 3);
-		await service.acceptTask(task.id, v.id);
+		const task = await service.createTask({ title: 'Plimbare câine' });
+		await service.claimTask(task.id, v.id);
 		const finished = await service.finishTask(task.id, v.id);
 		expect(finished.status).toBe('finished');
 		expect(finished.finishedAt).not.toBeNull();
-		expect(await service.getPoints(v.id)).toBe(3);
+		expect(finished.points).toBe(10);
+		expect(await service.getPoints(v.id)).toBe(10);
+
+		const { events } = await service.getPointsHistory(v.id);
+		expect(events).toHaveLength(1);
+		expect(events[0].taskId).toBe(task.id);
+		expect(events[0].amount).toBe(10);
+		expect(events[0].reason).toBe('finish');
 	});
 
 	it('stacks points across multiple finished tasks', async () => {
 		const v = await service.upsertVolunteer({ telegramId: 7 });
-		const t1 = await service.createTask('a', 2);
-		const t2 = await service.createTask('b', 5);
-		await service.acceptTask(t1.id, v.id);
-		await service.acceptTask(t2.id, v.id);
+		const t1 = await service.createTask({ title: 'a' });
+		const t2 = await service.createTask({ title: 'b', bonus: 5 });
+		await service.claimTask(t1.id, v.id);
+		await service.claimTask(t2.id, v.id);
 		await service.finishTask(t1.id, v.id);
 		await service.finishTask(t2.id, v.id);
-		expect(await service.getPoints(v.id)).toBe(7);
+		expect(await service.getPoints(v.id)).toBe(25); // 10 + 15
 	});
 
 	it('refuses finishing by a non-assignee', async () => {
 		const a = await service.upsertVolunteer({ telegramId: 42 });
 		const b = await service.upsertVolunteer({ telegramId: 43 });
-		const task = await service.createTask('x');
-		await service.acceptTask(task.id, a.id);
+		const task = await service.createTask({ title: 'x' });
+		await service.claimTask(task.id, a.id);
 		await expect(service.finishTask(task.id, b.id)).rejects.toMatchObject({
 			code: 'not_assignee'
 		} satisfies Partial<ServiceError>);
 	});
 
-	it('refuses finishing a task that is not working', async () => {
+	it('refuses finishing a deliverable that is not working', async () => {
 		const v = await service.upsertVolunteer({ telegramId: 42 });
-		const task = await service.createTask('x');
+		const task = await service.createTask({ title: 'x' });
 		await expect(service.finishTask(task.id, v.id)).rejects.toMatchObject({
 			code: 'task_not_working'
 		} satisfies Partial<ServiceError>);
@@ -143,7 +165,7 @@ describe('TaskService', () => {
 
 	it('adds notes and returns them with the task', async () => {
 		const a = await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
-		const task = await service.createTask('y');
+		const task = await service.createTask({ title: 'y' });
 		await service.addNote(task.id, a.id, 'primul comentariu');
 		await service.addNote(task.id, null, 'al doilea');
 		const withNotes = await service.getTask(task.id);
@@ -198,7 +220,7 @@ describe('volunteers & roles', () => {
 
 	it('forbids volunteers from creating tasks', async () => {
 		const v = await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
-		await expect(service.createTask('x', 1, v.id)).rejects.toMatchObject({
+		await expect(service.createTask({ title: 'x' }, v.id)).rejects.toMatchObject({
 			code: 'forbidden'
 		} satisfies Partial<ServiceError>);
 	});
@@ -206,7 +228,7 @@ describe('volunteers & roles', () => {
 	it('allows admins to create tasks', async () => {
 		const owner = await service.upsertVolunteer({ telegramId: 1 });
 		await service.bootstrapOwner(1);
-		const task = await service.createTask('x', 1, owner.id);
+		const task = await service.createTask({ title: 'x' }, owner.id);
 		expect(task.id).toBeGreaterThan(0);
 	});
 
@@ -257,10 +279,10 @@ describe('volunteers & roles', () => {
 	it('cancel: assignee can cancel own task, others cannot, admins can', async () => {
 		await service.bootstrapOwner(1);
 		const ownerId = (await service.getVolunteerByTelegramId(1))!.id;
-		const task = await service.createTask('x', 1, ownerId);
+		const task = await service.createTask({ title: 'x' }, ownerId);
 		const ana = await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
 		const radu = await service.upsertVolunteer({ telegramId: 43, firstName: 'Radu' });
-		await service.acceptTask(task.id, ana.id);
+		await service.claimTask(task.id, ana.id);
 
 		await expect(service.setStatus(task.id, 'canceled', radu.id)).rejects.toMatchObject({
 			code: 'forbidden'
@@ -273,9 +295,9 @@ describe('volunteers & roles', () => {
 	it('admins can cancel any working task', async () => {
 		await service.bootstrapOwner(1);
 		const ownerId = (await service.getVolunteerByTelegramId(1))!.id;
-		const task = await service.createTask('x', 1, ownerId);
+		const task = await service.createTask({ title: 'x' }, ownerId);
 		const ana = await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
-		await service.acceptTask(task.id, ana.id);
+		await service.claimTask(task.id, ana.id);
 		const canceled = await service.setStatus(task.id, 'canceled', ownerId);
 		expect(canceled.status).toBe('canceled');
 	});
@@ -283,7 +305,10 @@ describe('volunteers & roles', () => {
 	it('creates tasks with a description', async () => {
 		await service.bootstrapOwner(1);
 		const ownerId = (await service.getVolunteerByTelegramId(1))!.id;
-		const task = await service.createTask('Titlu', 1, ownerId, 'Descriere lungă');
+		const task = await service.createTask(
+			{ title: 'Titlu', description: 'Descriere lungă' },
+			ownerId
+		);
 		expect(task.description).toBe('Descriere lungă');
 		const fetched = await service.getTask(task.id);
 		expect(fetched?.description).toBe('Descriere lungă');
@@ -293,16 +318,16 @@ describe('volunteers & roles', () => {
 		await service.bootstrapOwner(1);
 		const ownerId = (await service.getVolunteerByTelegramId(1))!.id;
 		const ana = await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
-		const task = await service.createTask('vechi', 1, ownerId, 'desc veche');
+		const task = await service.createTask({ title: 'vechi', description: 'desc veche' }, ownerId);
 
 		const updated = await service.updateTask(task.id, ownerId, {
 			title: 'nou',
 			description: 'desc nouă',
-			points: 5
+			bonus: 5
 		});
 		expect(updated.title).toBe('nou');
 		expect(updated.description).toBe('desc nouă');
-		expect(updated.points).toBe(5);
+		expect(updated.points).toBe(15); // normal base 10 + bonus 5
 
 		await expect(service.updateTask(task.id, ana.id, { title: 'hack' })).rejects.toMatchObject({
 			code: 'forbidden'
@@ -593,5 +618,333 @@ describe('groups & roster', () => {
 		expect(ana?.firstName).toBe('Ana');
 		expect(ana?.active).toBe(true);
 		expect(ana?.hasPassword).toBe(false);
+	});
+});
+
+describe('task model v2 — points formula', () => {
+	let service: TaskService;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	it('bases worth on urgency plus bonus', async () => {
+		const low = await service.createTask({ title: 'l', urgency: 'low' });
+		const normal = await service.createTask({ title: 'n' });
+		const high = await service.createTask({ title: 'h', urgency: 'high', bonus: 10 });
+		expect(low.points).toBe(5);
+		expect(normal.points).toBe(10);
+		expect(high.points).toBe(30);
+	});
+
+	it('rejects bonuses that are not multiples of 5', async () => {
+		await expect(service.createTask({ title: 'x', bonus: 3 })).rejects.toMatchObject({
+			code: 'invalid_points'
+		} satisfies Partial<ServiceError>);
+		await expect(service.createTask({ title: 'x', bonus: -5 })).rejects.toMatchObject({
+			code: 'invalid_points'
+		} satisfies Partial<ServiceError>);
+	});
+
+	it('awards an early bonus for finishing before the deadline', async () => {
+		const v = await service.upsertVolunteer({ telegramId: 42 });
+		const tomorrow = new Date(Date.now() + 86400000).toISOString();
+		const task = await service.createTask({ title: 'devans', deadline: tomorrow });
+		await service.claimTask(task.id, v.id);
+		const finished = await service.finishTask(task.id, v.id);
+		expect(finished.points).toBe(15); // 10 + 5 early
+		expect(await service.getPoints(v.id)).toBe(15);
+		const { events } = await service.getPointsHistory(v.id);
+		expect(events[0].reason).toBe('finish_early');
+	});
+
+	it('awards no early bonus after the deadline or for events', async () => {
+		const v = await service.upsertVolunteer({ telegramId: 42 });
+		const yesterday = new Date(Date.now() - 86400000).toISOString();
+		const late = await service.createTask({ title: 'târziu', deadline: yesterday });
+		await service.claimTask(late.id, v.id);
+		expect((await service.finishTask(late.id, v.id)).points).toBe(10);
+
+		const soon = new Date(Date.now() + 86400000).toISOString();
+		const event = await service.createTask({
+			title: 'atelier',
+			kind: 'event',
+			startDate: soon,
+			deadline: soon
+		});
+		await service.claimTask(event.id, v.id);
+		// events can be closed from idle (attendance record)
+		expect((await service.finishTask(event.id, v.id)).points).toBe(10);
+	});
+
+	it('pays every assignee the full award', async () => {
+		const a = await service.upsertVolunteer({ telegramId: 42 });
+		const b = await service.upsertVolunteer({ telegramId: 43 });
+		const task = await service.createTask({ title: 'echipă' });
+		await service.claimTask(task.id, a.id);
+		await service.claimTask(task.id, b.id);
+		await service.finishTask(task.id, a.id);
+		expect(await service.getPoints(a.id)).toBe(10);
+		expect(await service.getPoints(b.id)).toBe(10);
+		const { events } = await service.getPointsHistory(b.id);
+		expect(events).toHaveLength(1);
+	});
+});
+
+describe('task model v2 — curation', () => {
+	let service: TaskService;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	async function owner() {
+		await service.bootstrapOwner(1);
+		return (await service.getVolunteerByTelegramId(1))!;
+	}
+
+	it('routes curated tasks through the candidate pool', async () => {
+		const admin = await owner();
+		const v = await service.upsertVolunteer({ telegramId: 42 });
+		const task = await service.createTask(
+			{ title: 'afis', requiresApproval: true, neededAssignees: 1 },
+			admin.id
+		);
+
+		await expect(service.claimTask(task.id, v.id)).rejects.toMatchObject({
+			code: 'approval_required'
+		} satisfies Partial<ServiceError>);
+
+		await service.raiseHand(task.id, v.id);
+		expect((await service.listCandidates(task.id)).map((c) => c.id)).toEqual([v.id]);
+
+		// non-admins cannot promote
+		await expect(service.promoteCandidate(task.id, v.id, v.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+
+		const promoted = await service.promoteCandidate(task.id, v.id, admin.id);
+		expect(promoted.status).toBe('working');
+		expect((await service.listTasks()).find((t) => t.id === task.id)?.assigneeIds).toEqual([v.id]);
+		expect(await service.listCandidates(task.id)).toHaveLength(0);
+	});
+
+	it('raiseHand only works on curated tasks and rejects strangers', async () => {
+		const v = await service.upsertVolunteer({ telegramId: 42 });
+		const open = await service.createTask({ title: 'liberă' });
+		await expect(service.raiseHand(open.id, v.id)).rejects.toMatchObject({
+			code: 'not_curated'
+		} satisfies Partial<ServiceError>);
+
+		await expect(service.raiseHand(999, v.id)).rejects.toMatchObject({
+			code: 'task_not_found'
+		} satisfies Partial<ServiceError>);
+	});
+
+	it('promoteCandidate respects capacity', async () => {
+		const admin = await owner();
+		const a = await service.upsertVolunteer({ telegramId: 42 });
+		const b = await service.upsertVolunteer({ telegramId: 43 });
+		const task = await service.createTask(
+			{ title: 'schimb', requiresApproval: true, neededAssignees: 1 },
+			admin.id
+		);
+		await service.raiseHand(task.id, a.id);
+		await service.raiseHand(task.id, b.id);
+		await service.promoteCandidate(task.id, a.id, admin.id);
+		await expect(service.promoteCandidate(task.id, b.id, admin.id)).rejects.toMatchObject({
+			code: 'task_full'
+		} satisfies Partial<ServiceError>);
+	});
+
+	it('preassigns a project follower onto a task', async () => {
+		const admin = await owner();
+		const v = await service.upsertVolunteer({ telegramId: 42 });
+		const project = await service.createProject({ title: 'Campanie' }, admin.id);
+		await service.followProject(project.id, v.id);
+		const task = await service.createTask({ title: 'afiș', projectId: project.id }, admin.id);
+
+		const assigned = await service.preassignFollower(task.id, v.id, admin.id);
+		expect(assigned.status).toBe('working');
+	});
+});
+
+describe('task model v2 — dependencies & subtasks', () => {
+	let service: TaskService;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	it('adds and removes blocked-by edges, surfacing them on the list', async () => {
+		const a = await service.createTask({ title: 'afis' });
+		const b = await service.createTask({ title: 'printare' });
+		await service.addDependency(b.id, a.id);
+
+		let listed = await service.listTasks();
+		expect(listed.find((t) => t.id === b.id)?.blockedBy.map((x) => x.id)).toEqual([a.id]);
+		expect(listed.find((t) => t.id === a.id)?.blockedBy).toEqual([]);
+
+		await service.removeDependency(b.id, a.id);
+		listed = await service.listTasks();
+		expect(listed.find((t) => t.id === b.id)?.blockedBy).toEqual([]);
+	});
+
+	it('rejects dependency cycles', async () => {
+		const a = await service.createTask({ title: 'a' });
+		const b = await service.createTask({ title: 'b' });
+		const c = await service.createTask({ title: 'c' });
+		await service.addDependency(b.id, a.id);
+		await service.addDependency(c.id, b.id);
+		await expect(service.addDependency(a.id, c.id)).rejects.toMatchObject({
+			code: 'dependency_cycle'
+		} satisfies Partial<ServiceError>);
+		await expect(service.addDependency(a.id, a.id)).rejects.toMatchObject({
+			code: 'dependency_cycle'
+		} satisfies Partial<ServiceError>);
+	});
+
+	it('gates parent completion on open subtasks', async () => {
+		const v = await service.upsertVolunteer({ telegramId: 42 });
+		const parent = await service.createTask({ title: 'atelier' });
+		const child = await service.createTask({ title: 'gustări', parentId: parent.id });
+		await service.claimTask(parent.id, v.id);
+		await service.claimTask(child.id, v.id);
+
+		await expect(service.finishTask(parent.id, v.id)).rejects.toMatchObject({
+			code: 'subtasks_open'
+		} satisfies Partial<ServiceError>);
+
+		const listed = await service.listTasks();
+		expect(listed.find((t) => t.id === parent.id)?.subtaskOpen).toBe(1);
+		expect(listed.find((t) => t.id === parent.id)?.subtaskTotal).toBe(1);
+
+		await service.finishTask(child.id, v.id);
+		const finished = await service.finishTask(parent.id, v.id);
+		expect(finished.status).toBe('finished');
+		// points stay with each task's own finisher: child paid v 10, parent pays v 10
+		expect(await service.getPoints(v.id)).toBe(20);
+	});
+
+	it('canceled subtasks do not block the parent', async () => {
+		const v = await service.upsertVolunteer({ telegramId: 42 });
+		const parent = await service.createTask({ title: 'atelier' });
+		const child = await service.createTask({ title: 'anulat', parentId: parent.id });
+		await service.setStatus(child.id, 'canceled');
+		await service.claimTask(parent.id, v.id);
+		await expect(service.finishTask(parent.id, v.id)).resolves.toMatchObject({
+			status: 'finished'
+		});
+	});
+
+	it('caps subtask depth at one level', async () => {
+		await service.bootstrapOwner(1);
+		const ownerId = (await service.getVolunteerByTelegramId(1))!.id;
+		const parent = await service.createTask({ title: 'părinte' });
+		const child = await service.createTask({ title: 'copil', parentId: parent.id });
+		await expect(service.createTask({ title: 'nepot', parentId: child.id })).rejects.toMatchObject({
+			code: 'subtask_depth'
+		} satisfies Partial<ServiceError>);
+		// a task with children cannot become a subtask itself
+		const otherRoot = await service.createTask({ title: 'alt rădăcină' });
+		await expect(
+			service.updateTask(parent.id, ownerId, { parentId: otherRoot.id })
+		).rejects.toMatchObject({ code: 'subtask_depth' } satisfies Partial<ServiceError>);
+	});
+
+	it('subtasks are independent tasks that pay their own finisher', async () => {
+		const organizer = await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
+		const buyer = await service.upsertVolunteer({ telegramId: 43, firstName: 'Radu' });
+		const workshop = await service.createTask({
+			title: 'organizează atelierul',
+			urgency: 'high'
+		});
+		const snacks = await service.createTask({
+			title: 'cumpără gustările',
+			parentId: workshop.id,
+			urgency: 'low'
+		});
+
+		await service.claimTask(snacks.id, buyer.id);
+		await service.finishTask(snacks.id, buyer.id);
+		// the buyer earned the subtask's worth (low = 5)…
+		expect(await service.getPoints(buyer.id)).toBe(5);
+		// …and the organizer earned nothing from the child finishing
+		expect(await service.getPoints(organizer.id)).toBe(0);
+		// the parent's worth is its own urgency base, untouched by children
+		const listed = await service.listTasks();
+		expect(listed.find((t) => t.id === workshop.id)?.points).toBe(20);
+	});
+});
+
+describe('projects', () => {
+	let service: TaskService;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	it('creates projects (admins only) and lists them with counts', async () => {
+		const admin = await (async () => {
+			await service.bootstrapOwner(1);
+			return (await service.getVolunteerByTelegramId(1))!;
+		})();
+		const v = await service.upsertVolunteer({ telegramId: 42 });
+		await expect(service.createProject({ title: 'x' }, v.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+
+		const project = await service.createProject({ title: 'Campanie' }, admin.id);
+		await service.createTask({ title: 'a', projectId: project.id }, admin.id);
+		await service.createTask({ title: 'b', projectId: project.id }, admin.id);
+		await service.followProject(project.id, v.id);
+
+		const listed = await service.listProjects(v.id);
+		expect(listed).toHaveLength(1);
+		expect(listed[0].taskCount).toBe(2);
+		expect(listed[0].followerCount).toBe(1);
+		expect(listed[0].following).toBe(true);
+	});
+
+	it('unfollows and archives projects', async () => {
+		const admin = await (async () => {
+			await service.bootstrapOwner(1);
+			return (await service.getVolunteerByTelegramId(1))!;
+		})();
+		const v = await service.upsertVolunteer({ telegramId: 42 });
+		const project = await service.createProject({ title: 'Campanie' }, admin.id);
+		await service.followProject(project.id, v.id);
+		await service.unfollowProject(project.id, v.id);
+		expect((await service.listProjects(v.id))[0].following).toBe(false);
+
+		const archived = await service.updateProject(project.id, { status: 'archived' });
+		expect(archived.status).toBe('archived');
+	});
+
+	it('surfaces project titles on task lists', async () => {
+		const admin = await (async () => {
+			await service.bootstrapOwner(1);
+			return (await service.getVolunteerByTelegramId(1))!;
+		})();
+		const project = await service.createProject({ title: 'Campanie' }, admin.id);
+		await service.createTask({ title: 'a', projectId: project.id }, admin.id);
+		const listed = await service.listTasks();
+		expect(listed[0].projectTitle).toBe('Campanie');
 	});
 });

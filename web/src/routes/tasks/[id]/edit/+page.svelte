@@ -2,6 +2,7 @@
 	import { resolve } from '$app/paths';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { api, isAdmin } from '$lib/api';
+	import { URGENCY_BASE, type TaskKind, type TaskUrgency } from '$lib/types';
 	import { haptic } from '$lib/telegram';
 
 	let { data } = $props();
@@ -14,11 +15,18 @@
 	// datetime-local needs 'YYYY-MM-DDTHH:mm' in local time
 	const toLocalInput = (iso: string | null) =>
 		iso ? new Date(iso).toISOString().slice(0, 16) : '';
+	const toIso = (value: string): string | null => (value ? new Date(value).toISOString() : null);
 
 	let editTitle = $state('');
 	let editDescription = $state('');
-	let editPoints = $state(1);
+	let editKind = $state<TaskKind>('task');
+	let editUrgency = $state<TaskUrgency>('normal');
+	let editBonus = $state(0);
+	let editStartDate = $state('');
 	let editDeadline = $state('');
+	let editNeeded = $state('');
+	let editCurated = $state(false);
+	let editTags = $state('');
 	// Seed the fields once, when the task first arrives.
 	let seeded = $state(false);
 	$effect(() => {
@@ -26,8 +34,14 @@
 			seeded = true;
 			editTitle = task.title;
 			editDescription = task.description ?? '';
-			editPoints = task.points;
+			editKind = task.kind;
+			editUrgency = task.urgency;
+			editBonus = Math.max(0, task.points - URGENCY_BASE[task.urgency]);
+			editStartDate = toLocalInput(task.startDate);
 			editDeadline = toLocalInput(task.deadline);
+			editNeeded = task.neededAssignees === null ? '' : String(task.neededAssignees);
+			editCurated = task.requiresApproval;
+			editTags = task.tags.join(', ');
 		}
 	});
 
@@ -41,8 +55,17 @@
 			await api.updateTask(task.id, {
 				title: editTitle.trim(),
 				description: editDescription.trim() || null,
-				points: editPoints,
-				deadline: editDeadline ? new Date(editDeadline).toISOString() : null
+				kind: editKind,
+				urgency: editUrgency,
+				bonus: editBonus,
+				startDate: toIso(editStartDate),
+				deadline: toIso(editDeadline),
+				neededAssignees: editNeeded ? Number(editNeeded) : null,
+				requiresApproval: editCurated,
+				tags: editTags
+					.split(',')
+					.map((t) => t.trim())
+					.filter(Boolean)
 			});
 			haptic('success');
 			await invalidateAll();
@@ -83,14 +106,70 @@
 			Descriere
 			<textarea class="text-base" bind:value={editDescription} rows={5} maxlength={4000}></textarea>
 		</label>
+
+		<div class="flex gap-2">
+			<button
+				type="button"
+				class="chip flex-1 {editKind === 'task' ? 'chip-active' : ''}"
+				onclick={() => (editKind = 'task')}
+			>
+				Sarcină
+			</button>
+			<button
+				type="button"
+				class="chip flex-1 {editKind === 'event' ? 'chip-active' : ''}"
+				onclick={() => (editKind = 'event')}
+			>
+				Eveniment
+			</button>
+		</div>
+
+		<div class="flex gap-2">
+			{#each ['low', 'normal', 'high'] as u (u)}
+				<button
+					type="button"
+					class="chip flex-1 {editUrgency === u ? 'chip-active' : ''}"
+					onclick={() => (editUrgency = u as TaskUrgency)}
+				>
+					{u === 'low' ? 'Scăzută' : u === 'normal' ? 'Normală' : 'Urgentă'}
+				</button>
+			{/each}
+		</div>
+
 		<label class="text-hint flex flex-col gap-1 text-sm">
-			Puncte
-			<input class="text-base" type="number" bind:value={editPoints} min={1} max={1000} />
+			{editKind === 'event' ? 'Începe (ora evenimentului)' : 'Start (opțional)'}
+			<input class="text-base" type="datetime-local" bind:value={editStartDate} />
 		</label>
 		<label class="text-hint flex flex-col gap-1 text-sm">
-			Termen
+			{editKind === 'event' ? 'Se termină' : 'Termen (opțional)'}
 			<input class="text-base" type="datetime-local" bind:value={editDeadline} />
 		</label>
+
+		<label class="text-hint flex items-center justify-between gap-2 text-sm">
+			Bonus (multiplu de 5)
+			<input
+				class="w-20 text-base"
+				type="number"
+				min={0}
+				max={1000}
+				step={5}
+				bind:value={editBonus}
+			/>
+		</label>
+		<label class="text-hint flex items-center justify-between gap-2 text-sm">
+			Câți responsabili (gol = nelimitat)
+			<input class="w-20 text-base" type="number" min={1} max={50} bind:value={editNeeded} />
+		</label>
+		<label class="flex items-center justify-between gap-2 text-sm">
+			Aprobare administrator
+			<input type="checkbox" bind:checked={editCurated} class="h-4 w-4" />
+		</label>
+		<label class="text-hint flex flex-col gap-1 text-sm">
+			Taguri (separate prin virgulă)
+			<input class="text-base" type="text" bind:value={editTags} maxlength={200} />
+		</label>
+
+		<p class="text-hint text-xs">Valoare: {URGENCY_BASE[editUrgency] + (editBonus || 0)} puncte</p>
 		{#if error}
 			<p class="text-danger">{error}</p>
 		{/if}

@@ -1,32 +1,48 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { STATUS_LABELS, formatShortDate, type TaskListItem } from '$lib/types';
+	import { STATUS_LABELS, URGENCY_LABELS, formatShortDate, type TaskListItem } from '$lib/types';
 	import { haptic } from '$lib/telegram';
 
 	let {
 		task,
 		meId,
 		onaccept,
-		onfinish
+		onfinish,
+		onhand
 	}: {
 		task: TaskListItem;
 		meId: number | null;
 		onaccept: (id: number) => Promise<void>;
 		onfinish: (id: number) => Promise<void>;
+		onhand?: (id: number) => Promise<void>;
 	} = $props();
 
 	let busy = $state(false);
 
-	const canAccept = $derived(task.status === 'idle');
-	const canFinish = $derived(task.status === 'working' && task.assigneeId === meId);
+	const isAssignee = $derived(meId !== null && task.assigneeIds.includes(meId));
+	const canClaim = $derived(
+		task.status !== 'finished' &&
+			task.status !== 'canceled' &&
+			!isAssignee &&
+			!task.requiresApproval &&
+			(task.neededAssignees === null || task.assigneeIds.length < task.neededAssignees)
+	);
+	const canRaiseHand = $derived(
+		task.status !== 'finished' &&
+			task.status !== 'canceled' &&
+			!isAssignee &&
+			task.requiresApproval &&
+			onhand !== undefined
+	);
+	const canFinish = $derived(task.status === 'working' && isAssignee);
 	const overdue = $derived(
 		task.deadline !== null &&
 			task.status !== 'finished' &&
 			task.status !== 'canceled' &&
 			new Date(task.deadline).getTime() < Date.now()
 	);
-	const assignee = $derived(
-		task.assigneeName ?? (task.assigneeId !== null ? `#${task.assigneeId}` : null)
+	const capacity = $derived(
+		task.neededAssignees !== null ? `${task.assigneeIds.length}/${task.neededAssignees}` : null
 	);
 
 	async function act(action: (id: number) => Promise<void>) {
@@ -57,7 +73,9 @@
 >
 	<div class="flex items-center justify-between gap-2">
 		<span class="text-hint text-xs">
-			#{task.id}{task.groupTitle ? ` · ${task.groupTitle}` : ''}
+			#{task.id}{task.parentTitle ? ` · ↳ ${task.parentTitle}` : ''}{task.groupTitle
+				? ` · ${task.groupTitle}`
+				: ''}
 		</span>
 		<span
 			class="badge {task.status === 'working'
@@ -74,8 +92,26 @@
 		<div class="text-tg-text leading-snug font-medium">{task.title}</div>
 	</a>
 
+	{#if task.blockedBy.length > 0 || task.subtaskTotal > 0}
+		<div class="flex flex-wrap items-center gap-2 text-xs">
+			{#each task.blockedBy as blocker (blocker.id)}
+				<span class="badge badge-canceled" title={blocker.title}>blocată de #{blocker.id}</span>
+			{/each}
+			{#if task.subtaskTotal > 0}
+				<span class="text-hint">
+					↳ {task.subtaskTotal - task.subtaskOpen}/{task.subtaskTotal} sub-sarcini
+				</span>
+			{/if}
+		</div>
+	{/if}
+
 	<div class="text-hint flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-		{#if assignee}
+		{#if task.urgency !== 'normal'}
+			<span class={task.urgency === 'high' ? 'text-danger' : ''}>
+				{URGENCY_LABELS[task.urgency]}
+			</span>
+		{/if}
+		{#if task.assigneeNames.length > 0}
 			<span class="inline-flex items-center gap-1">
 				<svg
 					class="h-3.5 w-3.5"
@@ -90,8 +126,13 @@
 						d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z"
 					/>
 				</svg>
-				{assignee}
+				{task.assigneeNames.join(', ')}{capacity ? ` (${capacity})` : ''}
 			</span>
+		{:else if capacity}
+			<span>{capacity} locuri</span>
+		{/if}
+		{#if task.candidateCount > 0}
+			<span>{task.candidateCount} interesați</span>
 		{/if}
 		{#if task.deadline}
 			<span
@@ -133,10 +174,12 @@
 		</span>
 	</div>
 
-	{#if canAccept || canFinish}
+	{#if canClaim || canRaiseHand || canFinish}
 		<div class="flex justify-end">
-			{#if canAccept}
+			{#if canClaim}
 				<button class="btn-small" disabled={busy} onclick={() => act(onaccept)}>Ia</button>
+			{:else if canRaiseHand}
+				<button class="btn-small" disabled={busy} onclick={() => act(onhand!)}>Mă ofer</button>
 			{:else}
 				<button class="btn-small btn-done" disabled={busy} onclick={() => act(onfinish)}>
 					Gata

@@ -1,6 +1,6 @@
 import { Bot, InlineKeyboard, type Context } from 'grammy';
-import type { TaskWithNotes, Volunteer } from '$lib/types';
-import { ROLE_LABELS, isAdmin, volunteerName } from '$lib/types';
+import type { TaskDetail, Volunteer } from '$lib/types';
+import { ROLE_LABELS, URGENCY_LABELS, isAdmin, volunteerName } from '$lib/types';
 import type { TaskService } from '$lib/server/core/services';
 import { ServiceError } from '$lib/server/core/services';
 
@@ -8,17 +8,27 @@ function esc(text: string): string {
 	return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function formatTask(task: TaskWithNotes): string {
+function formatTask(task: TaskDetail): string {
 	const description = task.description ? `\n${esc(task.description)}\n` : '';
 	const notesText = task.notes.length
 		? `\nComentarii:\n\n${task.notes.map((n) => `  • ${esc(n.text)}`).join('\n')}`
+		: '';
+	const assignees = task.assigneeNames.length > 0 ? task.assigneeNames.join(', ') : '—';
+	const urgency = task.urgency !== 'normal' ? `\nurgență: ${URGENCY_LABELS[task.urgency]}` : '';
+	const eventStart =
+		task.startDate && task.kind === 'event' ? `\nce se ține: ${task.startDate}` : '';
+	const blockers = task.blockedBy.length
+		? `\nblocată de: ${task.blockedBy.map((b) => `#${b.id}`).join(', ')}`
+		: '';
+	const subtasks = task.subtaskTotal
+		? `\nsub-sarcini: ${task.subtaskTotal - task.subtaskOpen}/${task.subtaskTotal} gata`
 		: '';
 	return `Sarcina #${task.id}:
 
 ${esc(task.title)}
 ${description}
 statut: ${task.status}
-responsabil: ${task.assigneeId ?? '—'}
+responsabili: ${assignees}${urgency}${eventStart}${blockers}${subtasks}
 
 puncte: ${task.points}
 termen: ${task.deadline ?? '—'}
@@ -200,6 +210,32 @@ export function createBot(
 		return kb;
 	};
 
+	/**
+	 * Parses /sarcina_noua flags: !urgent / !low for urgency, !eveniment for
+	 * the event kind. Returns the cleaned title plus the parsed options.
+	 */
+	function parseCreateArgs(raw: string): {
+		title: string;
+		urgency: 'low' | 'normal' | 'high';
+		kind: 'task' | 'event';
+	} {
+		let title = raw.trim();
+		let urgency: 'low' | 'normal' | 'high' = 'normal';
+		let kind: 'task' | 'event' = 'task';
+		if (title.startsWith('!urgent ')) {
+			urgency = 'high';
+			title = title.slice('!urgent '.length);
+		} else if (title.startsWith('!low ')) {
+			urgency = 'low';
+			title = title.slice('!low '.length);
+		}
+		if (title.startsWith('!eveniment ')) {
+			kind = 'event';
+			title = title.slice('!eveniment '.length);
+		}
+		return { title: title.trim(), urgency, kind };
+	}
+
 	bot.command('sarcina_noua', async (ctx) => {
 		const admin = await requireAdmin(ctx);
 		if (!admin) return;
@@ -208,15 +244,16 @@ export function createBot(
 		// derives a short title from its first ~50 characters.
 		const replied = ctx.msg?.reply_to_message;
 		const repliedText = replied?.text ?? replied?.caption;
-		let title = ctx.match?.trim();
+		let raw = ctx.match?.trim() ?? '';
 		let description: string | null = null;
 		if (repliedText) {
 			description = repliedText.trim();
-			if (!title) title = deriveTitle(repliedText);
+			if (!raw) raw = deriveTitle(repliedText);
 		}
+		const { title, urgency, kind } = parseCreateArgs(raw);
 		if (!title) {
 			await ctx.reply(
-				'utilizare: /sarcina_noua «titlu»\n' +
+				'utilizare: /sarcina_noua [!urgent|!low] [!eveniment] «titlu»\n' +
 					'sau răspunde la un mesaj cu /sarcina_noua\n\n' +
 					'eroare: lipsește parametrul «titlu»'
 			);
@@ -228,10 +265,13 @@ export function createBot(
 			const chatType = ctx.chat?.type;
 			const groupChatId =
 				chatType === 'group' || chatType === 'supergroup' ? (ctx.chat?.id ?? null) : null;
-			const task = await service.createTask(title, 1, admin.id, description, groupChatId);
+			const task = await service.createTask(
+				{ title, description, groupChatId, urgency, kind },
+				admin.id
+			);
 			const keyboard = editButton(task.id, ctx.chat?.type === 'private');
 			await ctx.reply(
-				`Am adăugat sarcină cu titlul: «${esc(task.title)}» (#${task.id})` +
+				`Am adăugat sarcină cu titlul: «${esc(task.title)}» (#${task.id}, ${task.points} pct)` +
 					(description ? '\n\nDescrierea e mesajul la care ai răspuns.' : ''),
 				{
 					parse_mode: 'HTML',
@@ -279,10 +319,17 @@ export function createBot(
 			return;
 		}
 		try {
-			const task = await service.acceptTask(id, v.id);
-			await ctx.reply(formatTask({ ...task, notes: [] }), { parse_mode: 'HTML' });
+			const task = await service.claimTask(id, v.id);
+			await ctx.reply(formatTask({ ...(await service.getTask(task.id))! }), {
+				parse_mode: 'HTML'
+			});
 		} catch (e) {
 			if (e instanceof ServiceError) {
+				if (e.code === 'approval_required') {
+					await service.raiseHand(id, v.id);
+					await ctx.reply('Te-am înscris pe lista de interesați. Un administrator te va aproba.');
+					return;
+				}
 				await ctx.reply(`eroare: ${e.message}`);
 				return;
 			}
@@ -301,9 +348,15 @@ export function createBot(
 		try {
 			const task = await service.finishTask(id, v.id);
 			const points = await service.getPoints(v.id);
-			await ctx.reply(`Bravo! Sarcina #${task.id} e terminată.\nAi acum ${points} puncte.`);
+			await ctx.reply(
+				`Bravo! Sarcina #${task.id} e terminată (${task.points} pct).\nAi acum ${points} puncte.`
+			);
 		} catch (e) {
 			if (e instanceof ServiceError) {
+				if (e.code === 'subtasks_open') {
+					await ctx.reply(`eroare: ${e.message}\nVezi sub-sarcinile: /sarcina_${id}`);
+					return;
+				}
 				await ctx.reply(`eroare: ${e.message}`);
 				return;
 			}

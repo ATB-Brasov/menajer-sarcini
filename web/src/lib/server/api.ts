@@ -8,7 +8,33 @@ import type { Volunteer } from '$lib/types';
 const createSchema = z.object({
 	title: z.string().trim().min(1).max(200),
 	description: z.string().trim().max(4000).optional(),
-	points: z.number().int().min(1).max(1000).optional()
+	urgency: z.enum(['low', 'normal', 'high']).optional(),
+	kind: z.enum(['task', 'event']).optional(),
+	startDate: z.string().datetime({ offset: true }).nullable().optional(),
+	deadline: z.string().datetime({ offset: true }).nullable().optional(),
+	parentId: z.number().int().positive().nullable().optional(),
+	projectId: z.number().int().positive().nullable().optional(),
+	neededAssignees: z.number().int().positive().nullable().optional(),
+	requiresApproval: z.boolean().optional(),
+	bonus: z.number().int().min(0).max(1000).optional(),
+	tags: z.array(z.string().trim().min(1).max(50)).max(20).optional(),
+	assigneeIds: z.array(z.number().int().positive()).max(50).optional()
+});
+
+const taskPatchSchema = z.object({
+	title: z.string().trim().min(1).max(200).optional(),
+	description: z.string().trim().max(4000).nullable().optional(),
+	status: z.enum(['idle', 'working', 'canceled', 'finished']).optional(),
+	urgency: z.enum(['low', 'normal', 'high']).optional(),
+	kind: z.enum(['task', 'event']).optional(),
+	startDate: z.string().datetime({ offset: true }).nullable().optional(),
+	deadline: z.string().datetime({ offset: true }).nullable().optional(),
+	neededAssignees: z.number().int().positive().nullable().optional(),
+	requiresApproval: z.boolean().optional(),
+	bonus: z.number().int().min(0).max(1000).optional(),
+	tags: z.array(z.string().trim().min(1).max(50)).max(20).nullable().optional(),
+	projectId: z.number().int().positive().nullable().optional(),
+	assigneeIds: z.array(z.number().int().positive()).max(50).optional()
 });
 
 const noteSchema = z.object({
@@ -17,14 +43,6 @@ const noteSchema = z.object({
 
 const roleSchema = z.object({
 	role: z.enum(['owner', 'admin', 'volunteer'])
-});
-
-const statusSchema = z.object({
-	status: z.enum(['idle', 'working', 'canceled', 'finished']).optional(),
-	title: z.string().trim().min(1).max(200).optional(),
-	description: z.string().trim().max(4000).nullable().optional(),
-	points: z.number().int().min(1).max(1000).optional(),
-	deadline: z.string().datetime({ offset: true }).nullable().optional()
 });
 
 const loginSchema = z.object({
@@ -73,6 +91,25 @@ const groupPatchSchema = z.object({
 	defaultTags: z.string().trim().max(500).nullable().optional()
 });
 
+const projectSchema = z.object({
+	title: z.string().trim().min(1).max(200),
+	description: z.string().trim().max(2000).optional()
+});
+
+const projectPatchSchema = z.object({
+	title: z.string().trim().min(1).max(200).optional(),
+	description: z.string().trim().max(2000).nullable().optional(),
+	status: z.enum(['active', 'archived']).optional()
+});
+
+const depSchema = z.object({
+	blockedById: z.number().int().positive()
+});
+
+const promoteSchema = z.object({
+	volunteerId: z.number().int().positive()
+});
+
 export function getService(): TaskService {
 	return new TaskService(createDb());
 }
@@ -81,6 +118,7 @@ const ERROR_STATUS: Record<ServiceError['code'], number> = {
 	task_not_found: 404,
 	volunteer_not_found: 404,
 	group_not_found: 404,
+	project_not_found: 404,
 	not_assignee: 403,
 	forbidden: 403,
 	account_disabled: 403,
@@ -88,6 +126,14 @@ const ERROR_STATUS: Record<ServiceError['code'], number> = {
 	invalid_password: 400,
 	task_not_idle: 409,
 	task_not_working: 409,
+	approval_required: 409,
+	task_full: 409,
+	not_curated: 409,
+	not_candidate: 409,
+	subtasks_open: 409,
+	dependency_cycle: 409,
+	subtask_depth: 400,
+	invalid_points: 400,
 	email_taken: 409,
 	already_linked: 409,
 	invalid_role: 400
@@ -134,14 +180,18 @@ export async function parseBody<T extends z.ZodType>(
 
 export {
 	createSchema,
+	taskPatchSchema,
 	noteSchema,
 	roleSchema,
-	statusSchema,
 	loginSchema,
 	changePasswordSchema,
 	accountSchema,
 	activeSchema,
 	widgetSchema,
 	groupSchema,
-	groupPatchSchema
+	groupPatchSchema,
+	projectSchema,
+	projectPatchSchema,
+	depSchema,
+	promoteSchema
 };
