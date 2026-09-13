@@ -49,6 +49,9 @@ export const tasks = sqliteTable(
 			.default('idle'),
 		points: integer('points').notNull().default(1),
 		assigneeId: integer('assignee_id').references(() => volunteers.id),
+		// Telegram chat where the task was created (nullable: web-created or
+		// legacy tasks predate group tracking).
+		groupChatId: integer('group_chat_id'),
 		deadline: text('deadline'),
 		startedAt: text('started_at'),
 		finishedAt: text('finished_at'),
@@ -58,7 +61,8 @@ export const tasks = sqliteTable(
 	},
 	(table) => [
 		index('tasks_status_idx').on(table.status),
-		index('tasks_assignee_id_idx').on(table.assigneeId)
+		index('tasks_assignee_id_idx').on(table.assigneeId),
+		index('tasks_group_chat_id_idx').on(table.groupChatId)
 	]
 );
 

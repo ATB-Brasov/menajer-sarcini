@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { invalidateAll } from '$app/navigation';
 	import {
 		api,
@@ -91,8 +90,6 @@
 		}
 	}
 </script>
-
-<a class="text-tg-link inline-block pb-1 no-underline" href={resolve('/')}>← înapoi</a>
 
 <h1 class="pt-2 pb-3 text-xl font-bold">Voluntari</h1>
 

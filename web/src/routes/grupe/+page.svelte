@@ -92,12 +92,11 @@
 	}
 </script>
 
-<a class="text-tg-link inline-block pb-1 no-underline" href={resolve('/')}>← înapoi</a>
-
 <h1 class="pt-2 pb-3 text-xl font-bold">Grupuri</h1>
 
 <p class="text-hint pb-3 text-sm">
 	Grupurile se înregistrează cu /setgrup în Telegram sau de aici, de administratori.
+	<a class="text-tg-link" href={resolve('/sarcini')}>Vezi toate sarcinile →</a>
 </p>
 
 {#if error}

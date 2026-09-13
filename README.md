@@ -169,6 +169,19 @@ Telegram — Mini Apps are launched from a group via a *direct link* instead:
    App with full authentication (the raw HTTPS link fallback opens it in a
    browser without `initData`)
 
+If a Mini App button opens the bot chat instead of the app, the short name in
+BotFather doesn't match `MINIAPP_SHORT_NAME` — the direct link then fails to
+resolve as a Mini App and falls back to the bot profile. The short name must
+match exactly (case included).
+
+### Bot commands
+
+The bot registers its commands for the private-chats, group-chats and default
+scopes on every startup, which is what makes the «/» button appear in the
+message input. Telegram clients cache the command list — after changing or
+re-registering commands, close and reopen the chat (or restart the app) to see
+the button.
+
 ### Webhook mode (future option)
 
 The bot currently uses long polling (no inbound access needed). For webhooks,

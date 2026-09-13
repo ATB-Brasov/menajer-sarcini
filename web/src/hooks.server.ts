@@ -34,6 +34,14 @@ export async function init(): Promise<void> {
 		started = true; // guard against dev-HMR double start
 		const bot = createBot(token, service, env.WEBAPP_URL, env.MINIAPP_SHORT_NAME);
 		await setupBotUi(bot);
+		// Without MINIAPP_SHORT_NAME the t.me/<bot>/<app> direct links can't be
+		// built, so Mini App buttons fall back to plain links / private-only.
+		if (env.WEBAPP_URL && !env.MINIAPP_SHORT_NAME) {
+			console.warn(
+				'[init] WEBAPP_URL is set but MINIAPP_SHORT_NAME is missing — ' +
+					'Mini App buttons in groups need it (BotFather short name must match)'
+			);
+		}
 		// Long polling — webhook mode is a documented future option.
 		void bot.start({
 			onStart: (me) => console.log(`[bot] polling as @${me.username}`)

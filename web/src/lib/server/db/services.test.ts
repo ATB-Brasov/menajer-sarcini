@@ -32,6 +32,50 @@ describe('TaskService', () => {
 		expect(tasks.map((t) => t.title)).toEqual(['a', 'b']);
 	});
 
+	it('records the creating group on tasks and resolves its title', async () => {
+		await service.registerGroup({ chatId: -100123, title: 'Echipa 1' });
+		const fromChat = await service.createTask('din grup', 1, undefined, null, -100123);
+		const fromWeb = await service.createTask('din web');
+		expect(fromChat.groupChatId).toBe(-100123);
+		expect(fromWeb.groupChatId).toBeNull();
+
+		const listed = await service.listTasks();
+		const byTitle = new Map(listed.map((t) => [t.title, t]));
+		expect(byTitle.get('din grup')?.groupTitle).toBe('Echipa 1');
+		expect(byTitle.get('din web')?.groupTitle).toBeNull();
+	});
+
+	it('computes the dashboard summary in one pass', async () => {
+		const v = await service.upsertVolunteer({ telegramId: 42 });
+		const other = await service.upsertVolunteer({ telegramId: 43 });
+		const t1 = await service.createTask('a', 2);
+		const t2 = await service.createTask('b');
+		const t3 = await service.createTask('c');
+		await service.acceptTask(t1.id, v.id);
+		await service.acceptTask(t2.id, v.id);
+		await service.finishTask(t1.id, v.id);
+		await service.acceptTask(t3.id, other.id);
+
+		// personal ratio: my finished (1) / my assigned non-canceled (2: t1, t2);
+		// other people's tasks don't count into my totals
+		expect(await service.getDashboardSummary(v.id)).toEqual({
+			finished: 1,
+			total: 2,
+			inProgress: 1
+		});
+		expect(await service.getDashboardSummary(999)).toEqual({
+			finished: 0,
+			total: 0,
+			inProgress: 0
+		});
+
+		// listTasksForVolunteer returns both payloads together
+		const { tasks, summary } = await service.listTasksForVolunteer(v.id);
+		expect(tasks).toHaveLength(3);
+		expect(summary.inProgress).toBe(1);
+		expect(await service.getTask(t3.id)).not.toBeNull();
+	});
+
 	it('accepts an idle task and records the assignee', async () => {
 		const v = await service.upsertVolunteer({ telegramId: 42 });
 		const task = await service.createTask('Curățenie');

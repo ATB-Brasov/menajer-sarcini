@@ -6,13 +6,12 @@
 
 	let { data } = $props();
 
-	// Task and roster are rendered server-side (see +page.server.ts).
+	// Task and roster come from the shared layout load (+layout.server.ts).
 	let task = $derived(data.task);
 	let names = $derived(new Map(data.volunteers.map((v) => [v.id, volunteerName(v)])));
 	let me = $derived(data.volunteer);
 	let error = $state<string | null>(null);
 	let busy = $state(false);
-	let noteText = $state('');
 
 	function displayName(id: number | null): string {
 		if (id === null) return '—';
@@ -25,6 +24,7 @@
 			me !== null &&
 			(isAdmin(me.role) || task.assigneeId === me.id)
 	);
+	const canEdit = $derived(me !== null && isAdmin(me.role));
 
 	async function act(fn: () => Promise<unknown>) {
 		if (busy || !task) return;
@@ -46,38 +46,6 @@
 	const finish = () => act(() => api.finishTask(task!.id));
 	const cancel = () => act(() => api.cancelTask(task!.id));
 
-	// --- admin edit form ---
-	let editing = $state(false);
-	let editTitle = $state('');
-	let editDescription = $state('');
-	let editPoints = $state(1);
-	let editDeadline = $state('');
-
-	const canEdit = $derived(me !== null && isAdmin(me.role));
-
-	function startEdit() {
-		if (!task) return;
-		editTitle = task.title;
-		editDescription = task.description ?? '';
-		editPoints = task.points;
-		// datetime-local needs 'YYYY-MM-DDTHH:mm' in local time
-		editDeadline = task.deadline ? new Date(task.deadline).toISOString().slice(0, 16) : '';
-		editing = true;
-	}
-
-	async function saveEdit() {
-		if (!task || !editTitle.trim()) return;
-		await act(() =>
-			api.updateTask(task!.id, {
-				title: editTitle.trim(),
-				description: editDescription.trim() || null,
-				points: editPoints,
-				deadline: editDeadline ? new Date(editDeadline).toISOString() : null
-			})
-		);
-		editing = false;
-	}
-
 	async function addNote() {
 		if (!noteText.trim() || !task) return;
 		await act(async () => {
@@ -85,47 +53,14 @@
 			noteText = '';
 		});
 	}
+
+	let noteText = $state('');
 </script>
 
 <a class="text-tg-link inline-block pb-1 no-underline" href={resolve('/')}>← înapoi</a>
 
 {#if !task}
 	<p>Sarcina nu există.</p>
-{:else if editing}
-	<h1 class="pt-2 pb-3 text-xl font-bold">Editează sarcina #{task.id}</h1>
-	<form class="flex flex-col gap-3" onsubmit={(e) => e.preventDefault()}>
-		<label class="text-hint flex flex-col gap-1 text-sm">
-			Titlu
-			<input class="text-base" type="text" bind:value={editTitle} maxlength={200} required />
-		</label>
-		<label class="text-hint flex flex-col gap-1 text-sm">
-			Descriere
-			<textarea class="text-base" bind:value={editDescription} rows={5} maxlength={4000}></textarea>
-		</label>
-		<label class="text-hint flex flex-col gap-1 text-sm">
-			Puncte
-			<input class="text-base" type="number" bind:value={editPoints} min={1} max={1000} />
-		</label>
-		<label class="text-hint flex flex-col gap-1 text-sm">
-			Termen
-			<input class="text-base" type="datetime-local" bind:value={editDeadline} />
-		</label>
-		{#if error}
-			<p class="text-danger">{error}</p>
-		{/if}
-		<div class="flex gap-2">
-			<button
-				type="button"
-				class="flex-1 bg-tg-secondary text-tg-danger"
-				onclick={() => (editing = false)}
-			>
-				Renunță
-			</button>
-			<button type="button" class="flex-1" onclick={saveEdit} disabled={busy || !editTitle.trim()}>
-				Salvează
-			</button>
-		</div>
-	</form>
 {:else}
 	<h1 class="pt-2 pb-1 text-xl font-bold">#{task.id} {task.title}</h1>
 
@@ -141,7 +76,8 @@
 		>
 		<span class="text-hint">· {task.points} puncte</span>
 		{#if canEdit}
-			· <button class="text-tg-link bg-transparent p-0 text-sm" onclick={startEdit}>editează</button
+			· <a class="text-tg-link text-sm no-underline" href={resolve(`/tasks/${task.id}/edit`)}
+				>editează</a
 			>
 		{/if}
 	</p>

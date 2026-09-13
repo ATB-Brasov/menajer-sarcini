@@ -180,19 +180,20 @@ export function createBot(
 		}
 	});
 
-	/** Inline button that opens the task in the Mini App for editing. */
+	/** Inline button that opens the task's edit form in the Mini App. */
 	const editButton = (taskId: number, isPrivate: boolean): InlineKeyboard | null => {
 		if (!webappUrl) return null;
 		const kb = new InlineKeyboard();
 		if (bot.botInfo?.username && miniappShortName) {
 			// works in any chat: direct link carries auth + start param
+			// ('edit-' makes the app open the edit form straight away)
 			kb.url(
 				'✏️ Editează sarcina',
-				`https://t.me/${bot.botInfo.username}/${miniappShortName}?startapp=task-${taskId}`
+				`https://t.me/${bot.botInfo.username}/${miniappShortName}?startapp=edit-${taskId}`
 			);
 		} else if (isPrivate) {
 			// web_app buttons only work in private chats
-			kb.webApp('✏️ Editează sarcina', `${webappUrl}/tasks/${taskId}`);
+			kb.webApp('✏️ Editează sarcina', `${webappUrl}/tasks/${taskId}/edit`);
 		} else {
 			return null;
 		}
@@ -223,7 +224,11 @@ export function createBot(
 		}
 
 		try {
-			const task = await service.createTask(title, 1, admin.id, description);
+			// Remember which group the task came from (dashboard group indicator).
+			const chatType = ctx.chat?.type;
+			const groupChatId =
+				chatType === 'group' || chatType === 'supergroup' ? (ctx.chat?.id ?? null) : null;
+			const task = await service.createTask(title, 1, admin.id, description, groupChatId);
 			const keyboard = editButton(task.id, ctx.chat?.type === 'private');
 			await ctx.reply(
 				`Am adăugat sarcină cu titlul: «${esc(task.title)}» (#${task.id})` +

@@ -158,6 +158,52 @@
 	color: var(--tg-text);
 }
 
+/* Top navbar entry: icon over a tiny label */
+@utility navlink {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 2px;
+	color: var(--tg-hint);
+	font-size: 10px;
+	line-height: 1;
+}
+
+/* Bottom tab bar entry: icon over label, ≥44px tap target */
+@utility tabitem {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 3px;
+	flex: 1;
+	min-height: 44px;
+	padding: 0.35rem 0;
+	color: var(--tg-hint);
+	font-size: 11px;
+	line-height: 1;
+	background: transparent;
+	border-radius: 8px;
+}
+
+@utility tabitem-active {
+	color: var(--tg-accent);
+}
+
+/* Fixed bottom tab bar, lifted above Telegram's own chrome */
+@utility tabbar {
+	position: fixed;
+	bottom: 0;
+	left: 0;
+	right: 0;
+	display: flex;
+	justify-content: space-around;
+	background: var(--tg-header-bg);
+	border-top: 1px solid var(--tg-separator);
+	padding: 0.25rem 0.5rem calc(0.4rem + var(--tg-bottom-inset, 0px));
+	z-index: 40;
+}
+
 /* Round assignee initials on task cards */
 @utility assignee {
 	display: inline-flex;
@@ -170,4 +216,29 @@
 	color: var(--tg-text);
 	font-size: 0.65rem;
 	font-weight: 600;
+}
+
+/* Two-way segmented control (Ale mele / Disponibile) */
+@utility segmented {
+	display: flex;
+	gap: 0.5rem;
+}
+
+@utility segmented-item {
+	flex: 1;
+	min-height: 44px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.35rem;
+	border-radius: 10px;
+	background: var(--tg-secondary-bg);
+	color: var(--tg-hint);
+	font-size: 0.9rem;
+	font-weight: 500;
+}
+
+@utility segmented-item-active {
+	background: var(--tg-button);
+	color: var(--tg-button-text);
 }

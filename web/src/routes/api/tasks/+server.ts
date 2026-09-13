@@ -4,8 +4,8 @@ import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async ({ request, locals }) => {
 	return handle(async () => {
-		await requireVolunteer(request, locals);
-		return json(await getService().listTasks());
+		const volunteer = await requireVolunteer(request, locals);
+		return json(await getService().listTasksForVolunteer(volunteer.id));
 	});
 };
 

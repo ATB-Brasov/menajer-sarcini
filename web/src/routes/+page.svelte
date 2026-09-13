@@ -1,157 +1,134 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
-	import { goto, invalidateAll } from '$app/navigation';
+	import { invalidateAll } from '$app/navigation';
 	import { api, isAdmin } from '$lib/api';
-	import { getStartParam } from '$lib/telegram';
 	import TaskCard from '$lib/components/TaskCard.svelte';
+	import SegmentedControl from '$lib/components/SegmentedControl.svelte';
+	import StatsModule from '$lib/components/StatsModule.svelte';
 	import NewTaskModal from '$lib/components/NewTaskModal.svelte';
-
-	// Deep link from a group edit button: t.me/<bot>/<app>?startapp=task-<id>
-	const startMatch = getStartParam()?.match(/^task-(\d+)$/);
-	if (startMatch) void goto(resolve(`/tasks/${startMatch[1]}`));
 
 	let { data } = $props();
 
-	// Tasks are rendered server-side (see +page.server.ts) — no empty first paint.
+	// Tasks and stats are rendered server-side (see +page.server.ts) — no empty
+	// first paint, and every number on screen comes from the same summary.
 	let tasks = $derived(data.tasks);
+	let summary = $derived(data.summary);
 	let me = $derived(data.volunteer);
 	let error = $state<string | null>(null);
 	let showNewTask = $state(false);
 
-	// --- filters + pagination (client-side; the full list is small) ---
-	type Filter = 'active' | 'mine' | 'all' | 'finished';
-	const FILTERS: { id: Filter; label: string }[] = [
-		{ id: 'active', label: 'Active' },
-		{ id: 'mine', label: 'Ale mele' },
-		{ id: 'all', label: 'Toate' },
-		{ id: 'finished', label: 'Terminate' }
-	];
-	const EMPTY_HINT: Record<Filter, string> = {
-		active: 'Nu există sarcini active.',
-		mine: 'Nu ai sarcini.',
-		all: 'Nu există sarcini.',
-		finished: 'Nu există sarcini terminate.'
-	};
-	const PAGE_SIZE = 10;
+	// --- ownership/status split (client-side; the full list is small) ---
+	type Tab = 'mine' | 'available';
+	let tab = $state<Tab>('mine');
+	let showFinished = $state(false);
 
-	let filter = $state<Filter>('active');
-	let limit = $state(PAGE_SIZE);
-
-	function setFilter(f: Filter) {
-		filter = f;
-		limit = PAGE_SIZE;
-	}
-
-	/** Tasks accepted by me and still in work — highlighted at the top. */
+	/** My tasks not yet completed: working first, then other active, by id. */
+	const statusRank = { working: 0, idle: 1, canceled: 2, finished: 3 } as const;
 	const myActive = $derived(
-		me ? tasks.filter((t) => t.assigneeId === me.id && t.status === 'working') : []
+		me
+			? tasks
+					.filter((t) => t.assigneeId === me.id && t.status !== 'finished')
+					.sort((a, b) => statusRank[a.status] - statusRank[b.status] || a.id - b.id)
+			: []
 	);
-	const filtered = $derived.by(() => {
-		switch (filter) {
-			case 'active':
-				return tasks.filter((t) => t.status === 'idle' || t.status === 'working');
-			case 'mine':
-				return me ? tasks.filter((t) => t.assigneeId === me.id) : [];
-			case 'finished':
-				return tasks.filter((t) => t.status === 'finished');
-			default:
-				return tasks;
-		}
-	});
-	const visible = $derived(filtered.slice(0, limit));
-	const remaining = $derived(filtered.length - visible.length);
+	const myFinished = $derived(
+		me
+			? tasks
+					.filter((t) => t.assigneeId === me.id && t.status === 'finished')
+					.sort((a, b) => b.id - a.id)
+			: []
+	);
+	/** Unclaimed tasks, ascending by id (== task number used in /sarcina_<id>). */
+	const available = $derived(tasks.filter((t) => t.status === 'idle' && t.assigneeId === null));
+
+	const listTasks = $derived(tab === 'mine' ? myActive : available);
 
 	const points = $derived(me?.points ?? 0);
 	const canCreate = $derived(me !== null && isAdmin(me.role));
 
-	async function accept(id: number) {
+	// Same round-trip as the rest of the app: mutate, then invalidateAll() to
+	// re-run the server load (which recomputes tasks + summary together).
+	async function act(id: number, action: (id: number) => Promise<unknown>) {
 		error = null;
 		try {
-			await api.acceptTask(id);
+			await action(id);
 			await invalidateAll();
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);
 		}
 	}
 
-	async function finish(id: number) {
-		error = null;
-		try {
-			await api.finishTask(id);
-			await invalidateAll();
-		} catch (e) {
-			error = e instanceof Error ? e.message : String(e);
-		}
-	}
+	const accept = (id: number) => act(id, api.acceptTask);
+	const finish = (id: number) => act(id, api.finishTask);
 </script>
 
-<h1 class="pt-2 pb-1 text-xl font-bold">ATBot — Sarcini</h1>
+<StatsModule {points} {summary} />
 
-<p class="text-hint pb-3 text-sm">
-	Punctele tale: <strong class="text-tg-text">{points}</strong>
-	· <a href={resolve('/voluntari')}>voluntari</a>
-	· <a href={resolve('/grupe')}>grupuri</a>
-	· <a href={resolve('/cont')}>cont</a>
-</p>
-
-{#if myActive.length > 0}
-	<section class="section-mine mb-5">
-		<h2 class="text-hint py-2 text-xs font-semibold tracking-wide uppercase">Sarcinile mele</h2>
-		<ul>
-			{#each myActive as task (task.id)}
-				<TaskCard {task} meId={me?.id ?? null} onaccept={accept} onfinish={finish} />
-			{/each}
-		</ul>
-	</section>
-{/if}
-
-<section class="mb-2">
-	<div class="flex items-baseline justify-between">
-		<h2 class="text-hint py-1 text-xs font-semibold tracking-wide uppercase">Sarcini</h2>
-		<span class="text-hint text-xs">{filtered.length}</span>
-	</div>
-	<div class="flex gap-2 overflow-x-auto pb-2">
-		{#each FILTERS as f (f.id)}
-			<button
-				type="button"
-				class="chip {filter === f.id ? 'chip-active' : ''}"
-				onclick={() => setFilter(f.id)}
-			>
-				{f.label}
-			</button>
-		{/each}
-	</div>
-</section>
+<SegmentedControl
+	value={tab}
+	mineCount={myActive.length}
+	availableCount={available.length}
+	onchange={(t) => (tab = t)}
+/>
 
 {#if error}
-	<p class="text-danger">{error}</p>
-{:else if visible.length === 0}
-	<p class="text-hint">{EMPTY_HINT[filter]}</p>
-{:else}
-	<ul>
-		{#each visible as task (task.id)}
+	<p class="text-danger pt-3">{error}</p>
+{/if}
+
+{#if tab === 'mine'}
+	<!-- "Ale mele": my active tasks, then a collapsed completed disclosure -->
+	<ul class="flex flex-col gap-2 pt-3">
+		{#each listTasks as task (task.id)}
 			<TaskCard {task} meId={me?.id ?? null} onaccept={accept} onfinish={finish} />
 		{/each}
 	</ul>
-	{#if remaining > 0}
-		<button type="button" class="chip mt-3 w-full" onclick={() => (limit += PAGE_SIZE)}>
-			Încarcă mai multe ({remaining})
+	{#if myActive.length === 0}
+		<p class="text-hint pt-4 text-center text-sm">
+			Nu ai sarcini în lucru. Vezi tab-ul „Disponibile” ca să iei una.
+		</p>
+	{/if}
+	{#if myFinished.length > 0}
+		<button
+			type="button"
+			class="text-hint mx-auto mt-4 flex items-center gap-1 bg-transparent text-sm"
+			onclick={() => (showFinished = !showFinished)}
+		>
+			<span class="inline-block {showFinished ? 'rotate-90' : ''} transition-transform">›</span>
+			arată terminate ({myFinished.length})
 		</button>
+		{#if showFinished}
+			<ul class="flex flex-col gap-2 pt-3">
+				{#each myFinished as task (task.id)}
+					<TaskCard {task} meId={me?.id ?? null} onaccept={accept} onfinish={finish} />
+				{/each}
+			</ul>
+		{/if}
+	{/if}
+{:else}
+	<!-- "Disponibile": unclaimed tasks -->
+	{#if listTasks.length === 0}
+		<p class="text-hint pt-4 text-center text-sm">
+			Nu există sarcini disponibile acum. Revino mai târziu.
+		</p>
+	{:else}
+		<ul class="flex flex-col gap-2 pt-3">
+			{#each listTasks as task (task.id)}
+				<TaskCard {task} meId={me?.id ?? null} onaccept={accept} onfinish={finish} />
+			{/each}
+		</ul>
 	{/if}
 {/if}
 
 {#if canCreate}
-	<!-- FAB anchored to the content column on wide screens, viewport edge on phones -->
+	<!-- FAB anchored above the bottom tab bar -->
 	<button
 		type="button"
-		class="fixed bottom-5 z-40 flex h-14 w-14 items-center justify-center rounded-full text-3xl leading-none shadow-lg"
-		style="right: max(1rem, calc(50% - 13rem));"
+		class="fixed z-40 flex h-14 w-14 items-center justify-center rounded-full text-3xl leading-none shadow-lg"
+		style="right: max(1rem, calc(50% - 13rem)); bottom: calc(4.5rem + var(--tg-bottom-inset, 0px));"
 		aria-label="Sarcină nouă"
 		onclick={() => (showNewTask = true)}
 	>
 		+
 	</button>
-	<div class="h-16"></div>
 {/if}
 
 {#if showNewTask}

@@ -36,6 +36,13 @@
       "when": 1789231255412,
       "tag": "0004_accounts_roster",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1789330000000,
+      "tag": "0005_task_group",
+      "breakpoints": true
     }
   ]
 }

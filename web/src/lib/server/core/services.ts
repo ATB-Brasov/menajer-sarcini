@@ -14,6 +14,7 @@ import { generateSessionToken, hashSessionToken, SESSION_TTL_MS } from '$lib/ser
 import { hashPassword, verifyPassword } from '$lib/server/password';
 import type {
 	ChatMemberProfile,
+	DashboardSummary,
 	Group,
 	Note,
 	Task,
@@ -65,6 +66,7 @@ function toTask(row: typeof tasks.$inferSelect): Task {
 		status: row.status,
 		points: row.points,
 		assigneeId: row.assigneeId,
+		groupChatId: row.groupChatId,
 		deadline: toNullableDate(row.deadline),
 		startedAt: toNullableDate(row.startedAt),
 		finishedAt: toNullableDate(row.finishedAt),
@@ -401,14 +403,18 @@ export class TaskService {
 		title: string,
 		points = 1,
 		actorId?: number,
-		description?: string | null
+		description?: string | null,
+		groupChatId?: number | null
 	): Promise<Task> {
 		if (actorId !== undefined) {
 			const actor = await this.getVolunteer(actorId);
 			if (!actor || !isAdminRole(actor.role))
 				throw new ServiceError('forbidden', 'Doar administratorii pot crea sarcini');
 		}
-		const [row] = await this.db.insert(tasks).values({ title, points, description }).returning();
+		const [row] = await this.db
+			.insert(tasks)
+			.values({ title, points, description, groupChatId: groupChatId ?? null })
+			.returning();
 		return toTask(row);
 	}
 
@@ -441,15 +447,18 @@ export class TaskService {
 				status: tasks.status,
 				points: tasks.points,
 				assigneeId: tasks.assigneeId,
+				groupChatId: tasks.groupChatId,
 				deadline: tasks.deadline,
 				startedAt: tasks.startedAt,
 				finishedAt: tasks.finishedAt,
 				createdAt: tasks.createdAt,
 				firstName: volunteers.firstName,
-				lastName: volunteers.lastName
+				lastName: volunteers.lastName,
+				groupTitle: groups.title
 			})
 			.from(tasks)
 			.leftJoin(volunteers, eq(tasks.assigneeId, volunteers.id))
+			.leftJoin(groups, eq(tasks.groupChatId, groups.chatId))
 			.orderBy(tasks.id);
 		return rows.map((r) => ({
 			id: r.id,
@@ -458,12 +467,46 @@ export class TaskService {
 			status: r.status,
 			points: r.points,
 			assigneeId: r.assigneeId,
+			groupChatId: r.groupChatId,
 			deadline: r.deadline,
 			startedAt: r.startedAt,
 			finishedAt: r.finishedAt,
 			createdAt: r.createdAt,
-			assigneeName: [r.firstName, r.lastName].filter(Boolean).join(' ').trim() || null
+			assigneeName: [r.firstName, r.lastName].filter(Boolean).join(' ').trim() || null,
+			groupTitle: r.groupTitle ?? null
 		}));
+	}
+
+	/**
+	 * All dashboard numbers from one pass over the task list, so no two UI
+	 * numbers can drift apart. The ratio is personal (my finished / my total
+	 * assigned tasks) since global numbers aren't meaningful to a volunteer.
+	 */
+	async getDashboardSummary(volunteerId: number): Promise<DashboardSummary> {
+		const rows = await this.db
+			.select({ status: tasks.status, assigneeId: tasks.assigneeId })
+			.from(tasks);
+		let finished = 0;
+		let total = 0;
+		let inProgress = 0;
+		for (const row of rows) {
+			if (row.assigneeId !== volunteerId) continue;
+			if (row.status === 'canceled') continue;
+			if (row.status === 'finished') finished++;
+			if (row.status === 'working') inProgress++;
+			total++;
+		}
+		return { finished, total, inProgress };
+	}
+
+	/** Client-side refresh payload: tasks + reconciled stats in one response. */
+	async listTasksForVolunteer(volunteerId: number): Promise<{
+		tasks: TaskListItem[];
+		summary: DashboardSummary;
+	}> {
+		const tasks = await this.listTasks();
+		const summary = await this.getDashboardSummary(volunteerId);
+		return { tasks, summary };
 	}
 
 	async getTask(id: number): Promise<TaskWithNotes | null> {

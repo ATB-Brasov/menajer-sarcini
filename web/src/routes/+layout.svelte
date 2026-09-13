@@ -1,22 +1,51 @@
 <script lang="ts">
 	import favicon from '$lib/assets/favicon.svg';
 	import '../app.css';
-	import { invalidateAll } from '$app/navigation';
+	import { invalidateAll, goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import { browser } from '$app/environment';
 	import { api, ApiError } from '$lib/api';
 	import { DEV_USER_ID } from '$lib/api';
-	import { initTelegram, getInitData, haptic } from '$lib/telegram';
+	import { initTelegram, getInitData, getStartParam, haptic } from '$lib/telegram';
 	import Login from '$lib/components/Login.svelte';
+	import BottomNav from '$lib/components/BottomNav.svelte';
 
 	let { children, data } = $props();
 
 	initTelegram();
+
+	// Deep link from a group button: t.me/<bot>/<app>?startapp=task-<id> (view)
+	// or edit-<id> (open the edit form directly). Handled here, before the
+	// dashboard renders: establish the session first (the task page needs it),
+	// then navigate — one round trip instead of dashboard → redirect → reload.
+	const startParam = getStartParam();
+	const deepLink = startParam?.match(/^(task|edit)-(\d+)$/);
+	let booting = $state(browser && deepLink !== undefined);
+	let deepLinkHandled = false;
 
 	// Telegram injects initData client-side, so the first SSR pass is
 	// unauthenticated. Exchange it for a session cookie, then re-run loads —
 	// from then on the server can authenticate every request. In a plain dev
 	// browser this only happens when VITE_DEV_USER_ID is set.
 	$effect(() => {
-		if (!data.volunteer && (getInitData() || DEV_USER_ID)) {
+		if (deepLink && !deepLinkHandled) {
+			deepLinkHandled = true;
+			void (async () => {
+				try {
+					if (!data.volunteer && (getInitData() || DEV_USER_ID)) {
+						await api.establishSession();
+					}
+				} catch {
+					// navigation proceeds anyway; the task page shows what it can
+				}
+				const suffix = deepLink[1] === 'edit' ? '/edit' : '';
+				// invalidateAll re-runs the root layout load, which now sees the
+				// fresh session cookie — without it the layout would still render
+				// Login over the target page.
+				await goto(resolve(`/tasks/${deepLink[2]}${suffix}`), { invalidateAll: true });
+				booting = false;
+			})();
+		} else if (!deepLink && !data.volunteer && (getInitData() || DEV_USER_ID)) {
 			api
 				.establishSession()
 				.then(() => invalidateAll())
@@ -61,7 +90,12 @@
 	<link rel="icon" href={favicon} />
 </svelte:head>
 
-{#if data.volunteer && mustSetPassword}
+{#if booting}
+	<!-- Deep link in flight: skip the dashboard flash entirely -->
+	<div class="flex min-h-[70vh] items-center justify-center">
+		<p class="text-hint text-sm">Se deschide…</p>
+	</div>
+{:else if data.volunteer && mustSetPassword}
 	<div
 		class="mx-auto flex min-h-[70vh] w-full max-w-md flex-col items-center justify-center gap-3 px-4"
 	>
@@ -91,9 +125,10 @@
 		{/if}
 	</div>
 {:else if data.volunteer}
-	<main class="mx-auto w-full max-w-md px-4 pt-3 pb-8">
+	<main class="mx-auto w-full max-w-md px-4 pt-3 pb-24">
 		{@render children()}
 	</main>
+	<BottomNav />
 {:else}
 	<Login />
 {/if}

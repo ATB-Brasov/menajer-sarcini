@@ -26,6 +26,9 @@ interface TelegramWebApp {
 	offEvent(event: string, cb: () => void): void;
 	setHeaderColor(color: string): void;
 	setBackgroundColor(color: string): void;
+	/** Viewport metrics; contentSafeArea exists on Bot API 8.0+ clients. */
+	viewportStableHeight?: number;
+	contentSafeAreaInset?: { top: number; bottom: number; left: number; right: number };
 	MainButton: {
 		text: string;
 		show(): void;
@@ -94,6 +97,25 @@ function applyTheme(): void {
 	}
 }
 
+/**
+ * Publishes the bottom inset Telegram reserves for its own chrome (main
+ * button area / home indicator) as a CSS variable, so fixed bottom bars
+ * never overlap it. Falls back to viewportStableHeight math on older
+ * clients without contentSafeAreaInset.
+ */
+function applySafeArea(): void {
+	const wa = getWebApp();
+	if (!wa) return;
+	const root = document.documentElement;
+	const contentBottom = wa.contentSafeAreaInset?.bottom ?? 0;
+	const stable = wa.viewportStableHeight;
+	const viewport = window.visualViewport?.height ?? window.innerHeight;
+	// On old clients the stable viewport is shorter than the window when the
+	// bottom chrome is shown; the difference is the reserved area.
+	const legacy = stable !== undefined ? Math.max(0, viewport - stable) : 0;
+	root.style.setProperty('--tg-bottom-inset', `${Math.max(contentBottom, legacy)}px`);
+}
+
 /** Must be called once on app start inside Telegram. */
 export function initTelegram(): void {
 	const wa = getWebApp();
@@ -101,6 +123,15 @@ export function initTelegram(): void {
 
 	wa.ready();
 	wa.expand();
+
+	applySafeArea();
+	const onViewportChange = () => applySafeArea();
+	wa.onEvent('viewportChanged', onViewportChange);
+	wa.onEvent('contentSafeAreaChanged', onViewportChange);
+	window.addEventListener('beforeunload', () => {
+		wa.offEvent('viewportChanged', onViewportChange);
+		wa.offEvent('contentSafeAreaChanged', onViewportChange);
+	});
 
 	// The inline boot script in app.html already applied the theme before the
 	// first paint and listens for themeChanged — skip the duplicate work.
@@ -120,7 +151,8 @@ export function getInitData(): string {
 
 /**
  * start_param from a Mini App direct link (t.me/<bot>/<app>?startapp=...),
- * e.g. 'task-5' when opened from a task's edit button in a group.
+ * e.g. 'task-5' (view) or 'edit-5' (edit form) when opened from a task
+ * button in a group.
  */
 export function getStartParam(): string | null {
 	return getWebApp()?.initDataUnsafe?.start_param ?? null;

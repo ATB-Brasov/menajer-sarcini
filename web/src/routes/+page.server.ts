@@ -2,6 +2,13 @@ import { getService } from '$lib/server/api';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals }) => {
-	if (!locals.volunteer) return { tasks: [] };
-	return { tasks: await getService().listTasks() };
+	if (!locals.volunteer) return { tasks: [], summary: { finished: 0, total: 0, inProgress: 0 } };
+	const service = getService();
+	// One call per concern, but the summary is computed from the same DB pass
+	// the stats module uses — points come from `locals.volunteer` (single row).
+	const [tasks, summary] = await Promise.all([
+		service.listTasks(),
+		service.getDashboardSummary(locals.volunteer.id)
+	]);
+	return { tasks, summary };
 };

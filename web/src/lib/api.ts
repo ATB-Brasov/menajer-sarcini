@@ -6,6 +6,7 @@ import {
 	isAdmin,
 	formatDate,
 	type ChatMemberProfile,
+	type DashboardSummary,
 	type Group,
 	type Note,
 	type Task,
@@ -62,7 +63,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-	listTasks: () => request<TaskListItem[]>('/api/tasks'),
+	dashboard: () => request<{ tasks: TaskListItem[]; summary: DashboardSummary }>('/api/tasks'),
 
 	getTask: (id: number) => request<TaskWithNotes>(`/api/tasks/${id}`),
 
@@ -198,6 +199,7 @@ export {
 	isAdmin,
 	formatDate,
 	type Group,
-	type ChatMemberProfile
+	type ChatMemberProfile,
+	type DashboardSummary
 };
 export type { Task, TaskListItem, TaskStatus, TaskWithNotes, Note, Volunteer, VolunteerRole };

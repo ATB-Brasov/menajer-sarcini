@@ -1,8 +1,9 @@
 import { error } from '@sveltejs/kit';
 import { getService } from '$lib/server/api';
-import type { PageServerLoad } from './$types';
+import type { LayoutServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ params, locals }) => {
+// Shared by the task view and edit pages (children inherit this data).
+export const load: LayoutServerLoad = async ({ params, locals }) => {
 	if (!locals.volunteer) return { task: null, volunteers: [] };
 
 	const service = getService();

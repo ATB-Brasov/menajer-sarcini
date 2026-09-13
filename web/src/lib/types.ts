@@ -65,6 +65,8 @@ export interface Task {
 	status: TaskStatus;
 	points: number;
 	assigneeId: number | null;
+	/** Telegram chat id where the task was created (null: web/legacy tasks). */
+	groupChatId: number | null;
 	deadline: string | null;
 	startedAt: string | null;
 	finishedAt: string | null;
@@ -74,6 +76,19 @@ export interface Task {
 /** Task as listed on the dashboard, with the assignee's display name. */
 export interface TaskListItem extends Task {
 	assigneeName: string | null;
+	/** Title of the registered group the task came from (null if unknown). */
+	groupTitle: string | null;
+}
+
+/**
+ * Reconciled dashboard numbers, computed in one query-backed pass.
+ * The ratio is personal: my finished tasks / my assigned non-canceled tasks.
+ */
+export interface DashboardSummary {
+	finished: number;
+	total: number;
+	/** My tasks currently in progress. */
+	inProgress: number;
 }
 
 /** Short human-friendly date (e.g. '12 sep') for compact UI. */
