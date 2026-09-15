@@ -841,6 +841,22 @@ describe('task model v2 — curation', () => {
 		} satisfies Partial<ServiceError>);
 	});
 
+	it('listCandidateTaskIds returns the tasks a volunteer raised a hand on', async () => {
+		const admin = await owner();
+		const v = await service.upsertVolunteer({ telegramId: 42 });
+		const t1 = await service.createTask({ title: 'unu', requiresApproval: true }, admin.id);
+		const t2 = await service.createTask({ title: 'doi', requiresApproval: true }, admin.id);
+		await service.createTask({ title: 'nesubscribed' }, admin.id);
+
+		expect(await service.listCandidateTaskIds(v.id)).toEqual([]);
+
+		await service.raiseHand(t1.id, v.id);
+		await service.raiseHand(t2.id, v.id);
+		const ids = await service.listCandidateTaskIds(v.id);
+		expect(ids).toEqual(expect.arrayContaining([t1.id, t2.id]));
+		expect(ids).toHaveLength(2);
+	});
+
 	it('preassigns a project follower onto a task', async () => {
 		const admin = await owner();
 		const v = await service.upsertVolunteer({ telegramId: 42 });

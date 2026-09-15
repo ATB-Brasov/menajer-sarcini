@@ -944,6 +944,15 @@ export class TaskService {
 		return rows.map((r) => toVolunteer(r.volunteer));
 	}
 
+	/** Ids of the tasks a volunteer has raised a hand on. */
+	async listCandidateTaskIds(volunteerId: number): Promise<number[]> {
+		const rows = await this.db
+			.select({ taskId: taskCandidates.taskId })
+			.from(taskCandidates)
+			.where(eq(taskCandidates.volunteerId, volunteerId));
+		return rows.map((r) => r.taskId);
+	}
+
 	/**
 	 * A volunteer withdraws from a task they hold. If no assignees remain the
 	 * task returns to `idle` (available again); the task's group and project

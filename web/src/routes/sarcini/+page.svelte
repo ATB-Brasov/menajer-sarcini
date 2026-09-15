@@ -3,11 +3,20 @@
 	import { api, isAdmin } from '$lib/api';
 	import { invalidateAll } from '$app/navigation';
 	import TaskCard from '$lib/components/TaskCard.svelte';
+	import TaskListControls from '$lib/components/TaskListControls.svelte';
+	import {
+		compareTasks,
+		SORT_DEFAULT_DIR,
+		type SortDirection,
+		type TaskSortKey,
+		type UrgencyFilter
+	} from '$lib/types';
 
 	let { data } = $props();
 
 	let tasks = $derived(data.tasks);
 	let me = $derived(data.volunteer);
+	let candidateTaskIds = $derived(data.candidateTaskIds);
 	let error = $state<string | null>(null);
 
 	// The four classic filters, for oversight/browsing (the dashboard covers
@@ -28,6 +37,14 @@
 
 	let filter = $state<Filter>('active');
 	let tag = $state<string | null>(null);
+	let sort = $state<TaskSortKey>('relevance');
+	let sortDir = $state<SortDirection>(SORT_DEFAULT_DIR.id);
+	let urgency = $state<UrgencyFilter>('all');
+
+	function onsort(key: TaskSortKey) {
+		sort = key;
+		if (key !== 'relevance') sortDir = SORT_DEFAULT_DIR[key];
+	}
 
 	/** All tags in use, most common first (derived client-side). */
 	const allTags = $derived.by(() => {
@@ -56,8 +73,11 @@
 					return tasks;
 			}
 		})();
-		return activeTag === null ? base : base.filter((t) => t.tags.includes(activeTag));
+		const byTag = activeTag === null ? base : base.filter((t) => t.tags.includes(activeTag));
+		const byUrgency = urgency === 'all' ? byTag : byTag.filter((t) => t.urgency === urgency);
+		return [...byUrgency].sort((a, b) => compareTasks(a, b, sort, sortDir));
 	});
+	const offered = $derived((taskId: number) => candidateTaskIds.includes(taskId));
 
 	async function act(id: number, action: (id: number) => Promise<unknown>) {
 		error = null;
@@ -74,6 +94,7 @@
 		error = null;
 		try {
 			await api.raiseHand(id);
+			await invalidateAll();
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);
 		}
@@ -121,6 +142,15 @@
 	</div>
 {/if}
 
+<TaskListControls
+	{sort}
+	{sortDir}
+	{urgency}
+	onsort={(k) => onsort(k)}
+	ondir={(d) => (sortDir = d)}
+	onurgency={(v) => (urgency = v)}
+/>
+
 {#if error}
 	<p class="text-danger">{error}</p>
 {:else if filtered.length === 0}
@@ -128,7 +158,14 @@
 {:else}
 	<ul class="flex flex-col gap-2">
 		{#each filtered as task (task.id)}
-			<TaskCard {task} meId={me?.id ?? null} onaccept={accept} onfinish={finish} onhand={hand} />
+			<TaskCard
+				{task}
+				meId={me?.id ?? null}
+				onaccept={accept}
+				onfinish={finish}
+				onhand={hand}
+				offered={offered(task.id)}
+			/>
 		{/each}
 	</ul>
 {/if}

@@ -1,7 +1,13 @@
 import { getService } from '$lib/server/api';
+import type { TaskListItem, Volunteer } from '$lib/types';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals }) => {
-	if (!locals.volunteer) return { tasks: [], volunteer: null };
-	return { tasks: await getService().listTasks(), volunteer: locals.volunteer };
+	if (!locals.volunteer)
+		return { tasks: [] as TaskListItem[], volunteer: null, candidateTaskIds: [] as number[] };
+	const [tasks, candidateTaskIds] = await Promise.all([
+		getService().listTasks(),
+		getService().listCandidateTaskIds(locals.volunteer.id)
+	]);
+	return { tasks, volunteer: locals.volunteer as Volunteer, candidateTaskIds };
 };

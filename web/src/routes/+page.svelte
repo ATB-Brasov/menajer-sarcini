@@ -5,6 +5,14 @@
 	import SegmentedControl from '$lib/components/SegmentedControl.svelte';
 	import StatsModule from '$lib/components/StatsModule.svelte';
 	import NewTaskModal from '$lib/components/NewTaskModal.svelte';
+	import TaskListControls from '$lib/components/TaskListControls.svelte';
+	import {
+		compareTasks,
+		SORT_DEFAULT_DIR,
+		type SortDirection,
+		type TaskSortKey,
+		type UrgencyFilter
+	} from '$lib/types';
 
 	let { data } = $props();
 
@@ -13,6 +21,7 @@
 	let tasks = $derived(data.tasks);
 	let summary = $derived(data.summary);
 	let me = $derived(data.volunteer);
+	let candidateTaskIds = $derived(data.candidateTaskIds);
 	let error = $state<string | null>(null);
 	let showNewTask = $state(false);
 
@@ -20,6 +29,14 @@
 	type Tab = 'mine' | 'available';
 	let tab = $state<Tab>('mine');
 	let showFinished = $state(false);
+	let sort = $state<TaskSortKey>('relevance');
+	let sortDir = $state<SortDirection>(SORT_DEFAULT_DIR.id);
+	let urgency = $state<UrgencyFilter>('all');
+
+	function onsort(key: TaskSortKey) {
+		sort = key;
+		if (key !== 'relevance') sortDir = SORT_DEFAULT_DIR[key];
+	}
 
 	/** My tasks not yet completed: working first, then other active, by id. */
 	const statusRank = { working: 0, idle: 1, canceled: 2, finished: 3 } as const;
@@ -32,17 +49,31 @@
 	const myFinished = $derived(
 		tasks.filter((t) => isMine(t) && t.status === 'finished').sort((a, b) => b.id - a.id)
 	);
-	/** Unclaimed tasks, ascending by id (== task number used in /sarcina_<id>). */
+	/**
+	 * Unclaimed tasks still up for grabs, including curated ones: a task marked
+	 * `requiresApproval` is subscribed to with «Mă ofer» and the admin picks who
+	 * does it from the pool (candidateCount tracks how many raised a hand).
+	 */
 	const available = $derived(
 		tasks.filter(
 			(t) =>
 				t.status === 'idle' &&
-				!t.requiresApproval &&
+				!isMine(t) &&
 				(t.neededAssignees === null || t.assigneeIds.length < t.neededAssignees)
 		)
 	);
 
-	const listTasks = $derived(tab === 'mine' ? myActive : available);
+	/** The visible list for the current tab (mine keeps its working-first order). */
+	const listTasks = $derived(
+		tab === 'mine'
+			? myActive
+			: (() => {
+					const filtered =
+						urgency === 'all' ? available : available.filter((t) => t.urgency === urgency);
+					return [...filtered].sort((a, b) => compareTasks(a, b, sort, sortDir));
+				})()
+	);
+	const offered = $derived((taskId: number) => candidateTaskIds.includes(taskId));
 
 	const points = $derived(me?.points ?? 0);
 	const canCreate = $derived(me !== null && isAdmin(me.role));
@@ -64,6 +95,7 @@
 		error = null;
 		try {
 			await api.raiseHand(id);
+			await invalidateAll();
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);
 		}
@@ -115,6 +147,14 @@
 	{/if}
 {:else}
 	<!-- "Disponibile": unclaimed tasks -->
+	<TaskListControls
+		{sort}
+		{sortDir}
+		{urgency}
+		onsort={(k) => onsort(k)}
+		ondir={(d) => (sortDir = d)}
+		onurgency={(u) => (urgency = u)}
+	/>
 	{#if listTasks.length === 0}
 		<p class="text-hint pt-4 text-center text-sm">
 			Nu există sarcini disponibile acum. Revino mai târziu.
@@ -122,7 +162,14 @@
 	{:else}
 		<ul class="flex flex-col gap-2 pt-3">
 			{#each listTasks as task (task.id)}
-				<TaskCard {task} meId={me?.id ?? null} onaccept={accept} onfinish={finish} onhand={hand} />
+				<TaskCard
+					{task}
+					meId={me?.id ?? null}
+					offered={offered(task.id)}
+					onaccept={accept}
+					onfinish={finish}
+					onhand={hand}
+				/>
 			{/each}
 		</ul>
 	{/if}

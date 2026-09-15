@@ -1,0 +1,126 @@
+import { describe, expect, it } from 'vitest';
+import { compareTasks, type Task } from './types';
+
+function makeTask(partial: Partial<Task> & { id: number }): Task {
+	return {
+		title: 't',
+		description: null,
+		status: 'idle',
+		points: 10,
+		urgency: 'normal',
+		kind: 'task',
+		startDate: null,
+		assigneeId: null,
+		groupChatId: null,
+		parentId: null,
+		projectId: null,
+		neededAssignees: null,
+		requiresApproval: false,
+		tags: [],
+		deadline: null,
+		startedAt: null,
+		finishedAt: null,
+		deletedAt: null,
+		createdAt: '2026-01-01T00:00:00.000Z',
+		...partial
+	};
+}
+
+describe('compareTasks', () => {
+	it('id sort is ascending by default and descending with desc', () => {
+		const a = makeTask({ id: 2 });
+		const b = makeTask({ id: 1 });
+		expect(compareTasks(a, b, 'id', 'asc')).toBeGreaterThan(0);
+		expect(compareTasks(b, a, 'id', 'asc')).toBeLessThan(0);
+		expect(compareTasks(a, b, 'id', 'desc')).toBeLessThan(0);
+		expect(compareTasks(b, a, 'id', 'desc')).toBeGreaterThan(0);
+	});
+
+	it('urgency desc pushes high-urgency tasks first', () => {
+		const high = makeTask({ id: 1, urgency: 'high' });
+		const low = makeTask({ id: 2, urgency: 'low' });
+		expect(compareTasks(high, low, 'urgency', 'desc')).toBeLessThan(0);
+		expect(compareTasks(low, high, 'urgency', 'desc')).toBeGreaterThan(0);
+	});
+
+	it('urgency asc pushes low-urgency tasks first', () => {
+		const high = makeTask({ id: 1, urgency: 'high' });
+		const low = makeTask({ id: 2, urgency: 'low' });
+		expect(compareTasks(high, low, 'urgency', 'asc')).toBeGreaterThan(0);
+		expect(compareTasks(low, high, 'urgency', 'asc')).toBeLessThan(0);
+	});
+
+	it('points desc sorts by most points first', () => {
+		const more = makeTask({ id: 1, points: 30 });
+		const less = makeTask({ id: 2, points: 10 });
+		expect(compareTasks(more, less, 'points', 'desc')).toBeLessThan(0);
+		expect(compareTasks(less, more, 'points', 'desc')).toBeGreaterThan(0);
+	});
+
+	it('points asc sorts by fewest points first', () => {
+		const more = makeTask({ id: 1, points: 30 });
+		const less = makeTask({ id: 2, points: 10 });
+		expect(compareTasks(more, less, 'points', 'asc')).toBeGreaterThan(0);
+		expect(compareTasks(less, more, 'points', 'asc')).toBeLessThan(0);
+	});
+
+	it('time asc puts the nearest start/deadline first', () => {
+		const soon = makeTask({ id: 1, deadline: '2026-03-01T00:00:00.000Z' });
+		const later = makeTask({ id: 2, startDate: '2026-09-01T00:00:00.000Z' });
+		expect(compareTasks(soon, later, 'time', 'asc')).toBeLessThan(0);
+		expect(compareTasks(later, soon, 'time', 'asc')).toBeGreaterThan(0);
+	});
+
+	it('time desc puts the farthest start/deadline first', () => {
+		const soon = makeTask({ id: 1, deadline: '2026-03-01T00:00:00.000Z' });
+		const later = makeTask({ id: 2, startDate: '2026-09-01T00:00:00.000Z' });
+		expect(compareTasks(soon, later, 'time', 'desc')).toBeGreaterThan(0);
+		expect(compareTasks(later, soon, 'time', 'desc')).toBeLessThan(0);
+	});
+
+	it('time sort uses the earlier of startDate and deadline', () => {
+		const startsSoon = makeTask({
+			id: 1,
+			startDate: '2026-02-01T00:00:00.000Z',
+			deadline: '2026-12-01T00:00:00.000Z'
+		});
+		const deadlineSoon = makeTask({
+			id: 2,
+			startDate: '2026-08-01T00:00:00.000Z',
+			deadline: '2026-03-01T00:00:00.000Z'
+		});
+		expect(compareTasks(startsSoon, deadlineSoon, 'time', 'asc')).toBeLessThan(0);
+	});
+
+	it('time sort keeps undated tasks last in both directions', () => {
+		const dated = makeTask({ id: 1, deadline: '2026-03-01T00:00:00.000Z' });
+		const undated = makeTask({ id: 2 });
+		expect(compareTasks(dated, undated, 'time', 'asc')).toBeLessThan(0);
+		expect(compareTasks(undated, dated, 'time', 'asc')).toBeGreaterThan(0);
+		expect(compareTasks(dated, undated, 'time', 'desc')).toBeLessThan(0);
+		expect(compareTasks(undated, dated, 'time', 'desc')).toBeGreaterThan(0);
+	});
+
+	it('relevance sort orders by urgency then nearest time then id', () => {
+		const highSoon = makeTask({ id: 1, urgency: 'high', deadline: '2026-03-01T00:00:00.000Z' });
+		const normalLater = makeTask({
+			id: 2,
+			urgency: 'normal',
+			deadline: '2026-09-01T00:00:00.000Z'
+		});
+		const urgencyTie = makeTask({ id: 3, urgency: 'high', deadline: '2026-12-01T00:00:00.000Z' });
+		expect(compareTasks(highSoon, normalLater, 'relevance')).toBeLessThan(0);
+		expect(compareTasks(highSoon, urgencyTie, 'relevance')).toBeLessThan(0);
+	});
+
+	it('sorts a mixed list deterministically', () => {
+		const tasks = [
+			makeTask({ id: 1, urgency: 'low' }),
+			makeTask({ id: 2, urgency: 'high', deadline: '2026-12-01T00:00:00.000Z' }),
+			makeTask({ id: 3, urgency: 'high', deadline: '2026-03-01T00:00:00.000Z' }),
+			makeTask({ id: 4, urgency: 'normal' })
+		];
+		const sorted = [...tasks].sort((a, b) => compareTasks(a, b, 'relevance'));
+		expect(sorted.map((t) => t.id)).toEqual([3, 2, 4, 1]);
+	});
+});

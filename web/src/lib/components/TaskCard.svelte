@@ -8,13 +8,16 @@
 		meId,
 		onaccept,
 		onfinish,
-		onhand
+		onhand,
+		offered = false
 	}: {
 		task: TaskListItem;
 		meId: number | null;
 		onaccept: (id: number) => Promise<void>;
 		onfinish: (id: number) => Promise<void>;
 		onhand?: (id: number) => Promise<void>;
+		/** I already raised a hand on this curated task. */
+		offered?: boolean;
 	} = $props();
 
 	let busy = $state(false);
@@ -179,7 +182,9 @@
 			{#if canClaim}
 				<button class="btn-small" disabled={busy} onclick={() => act(onaccept)}>Accept</button>
 			{:else if canRaiseHand}
-				<button class="btn-small" disabled={busy} onclick={() => act(onhand!)}>Mă ofer</button>
+				<button class="btn-small" disabled={busy || offered} onclick={() => act(onhand!)}>
+					{offered ? 'Ofertă trimisă' : 'Mă ofer'}
+				</button>
 			{:else}
 				<button class="btn-small btn-done" disabled={busy} onclick={() => act(onfinish)}>
 					Gata

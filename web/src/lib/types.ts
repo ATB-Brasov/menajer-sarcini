@@ -178,6 +178,92 @@ export function pointsBreakdown(t: TaskListItem, finishedAt?: string | null): st
 	return parts.join(' + ');
 }
 
+export type TaskSortKey = 'relevance' | 'id' | 'time' | 'urgency' | 'points';
+
+/** Sort modes offered by the task list control. */
+export const TASK_SORT_OPTIONS: { id: TaskSortKey; label: string }[] = [
+	{ id: 'relevance', label: 'Relevanță' },
+	{ id: 'id', label: 'Id' },
+	{ id: 'time', label: 'Dată' },
+	{ id: 'urgency', label: 'Urgență' },
+	{ id: 'points', label: 'Puncte' }
+];
+
+/** Direction a sort can be applied in; relevance ignores it. */
+export type SortDirection = 'asc' | 'desc';
+
+/**
+ * Default direction per explicit sort key: ids and dates grow upward,
+ * while points and urgency show their biggest/most-urgent value first.
+ */
+export const SORT_DEFAULT_DIR: Record<Exclude<TaskSortKey, 'relevance'>, SortDirection> = {
+	id: 'asc',
+	time: 'asc',
+	urgency: 'desc',
+	points: 'desc'
+};
+
+/** Urgency filter state: one of the three urgencies, or all of them. */
+export type UrgencyFilter = TaskUrgency | 'all';
+
+const URGENCY_RANK: Record<TaskUrgency, number> = { low: 0, normal: 1, high: 2 };
+
+/** Soonest of startDate/deadline in ms, or null when the task has neither. */
+function soonestTimeMs(t: Task): number | null {
+	const times = [t.startDate, t.deadline]
+		.filter((d): d is string => d !== null)
+		.map((d) => new Date(d).getTime());
+	return times.length ? Math.min(...times) : null;
+}
+
+/**
+ * Stable comparator for task lists. Default ('relevance') pushes urgent
+ * tasks first, then the ones with the nearest start/deadline; ties by id.
+ *
+ * 'asc' is the literal direction per key (ids/dates increasing, points and
+ * urgency rank increasing); 'desc' reverses it. Undated tasks always sort
+ * last for 'time', regardless of direction.
+ */
+export function compareTasks(
+	a: Task,
+	b: Task,
+	key: TaskSortKey,
+	dir: SortDirection = 'asc'
+): number {
+	if (key === 'relevance') {
+		return (
+			URGENCY_RANK[b.urgency] - URGENCY_RANK[a.urgency] || compareTasks(a, b, 'time') || a.id - b.id
+		);
+	}
+	if (key === 'time') {
+		const ta = soonestTimeMs(a);
+		const tb = soonestTimeMs(b);
+		if (ta !== null && tb !== null) {
+			const diff = ta - tb;
+			return dir === 'desc' ? -diff || a.id - b.id : diff || a.id - b.id;
+		}
+		if (ta === null && tb === null) return a.id - b.id;
+		return ta === null ? 1 : -1;
+	}
+	let primary: number;
+	switch (key) {
+		case 'id':
+			primary = a.id - b.id;
+			break;
+		case 'points':
+			primary = a.points - b.points;
+			break;
+		case 'urgency':
+			primary = URGENCY_RANK[a.urgency] - URGENCY_RANK[b.urgency];
+			break;
+		default:
+			primary = a.id - b.id;
+			break;
+	}
+	if (dir === 'desc') primary = -primary;
+	return primary || a.id - b.id;
+}
+
 /**
  * Reconciled dashboard numbers, computed in one query-backed pass.
  * The ratio is personal: my finished tasks / my assigned non-canceled tasks.
