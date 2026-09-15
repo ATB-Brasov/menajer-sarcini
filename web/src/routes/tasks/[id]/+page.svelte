@@ -23,6 +23,7 @@
 	let confirmingFinish = $state(false);
 	let confirmingCancel = $state(false);
 	let confirmingUncancel = $state(false);
+	let confirmingRefuse = $state(false);
 
 	// All tasks, for the blocker picker (fetched client-side).
 	let allTasks = $state<TaskListItem[]>([]);
@@ -41,6 +42,9 @@
 	}
 
 	const isAssignee = $derived(me !== null && task?.assigneeIds.includes(me.id));
+	const canRefuse = $derived(
+		isAssignee && task !== null && task.status !== 'finished' && task.status !== 'canceled'
+	);
 	const canCancel = $derived(
 		task !== null && task.status === 'working' && me !== null && (isAdmin(me.role) || isAssignee)
 	);
@@ -95,6 +99,7 @@
 			confirmingFinish = true;
 			confirmingCancel = false;
 			confirmingUncancel = false;
+			confirmingRefuse = false;
 			return;
 		}
 		confirmingFinish = false;
@@ -105,6 +110,7 @@
 			confirmingCancel = true;
 			confirmingFinish = false;
 			confirmingUncancel = false;
+			confirmingRefuse = false;
 			return;
 		}
 		confirmingCancel = false;
@@ -115,10 +121,22 @@
 			confirmingUncancel = true;
 			confirmingFinish = false;
 			confirmingCancel = false;
+			confirmingRefuse = false;
 			return;
 		}
 		confirmingUncancel = false;
 		act(() => api.uncancelTask(task!.id));
+	};
+	const refuse = () => {
+		if (!confirmingRefuse) {
+			confirmingRefuse = true;
+			confirmingFinish = false;
+			confirmingCancel = false;
+			confirmingUncancel = false;
+			return;
+		}
+		confirmingRefuse = false;
+		act(() => api.refuseTask(task!.id));
 	};
 
 	async function addNote() {
@@ -439,6 +457,24 @@
 							<button
 								class="btn-secondary flex-1 py-2.5"
 								onclick={() => (confirmingFinish = false)}
+								disabled={busy}>Nu</button
+							>
+						</div>
+					</div>
+				{/if}
+			{/if}
+			{#if canRefuse}
+				<button class="bg-tg-secondary text-tg-danger w-full py-3" onclick={refuse} disabled={busy}>
+					Renunță
+				</button>
+				{#if confirmingRefuse}
+					<div class="bg-tg-secondary rounded-[10px] p-3">
+						<p class="text-danger mb-2 text-[13px]">Sigur renunți la sarcină?</p>
+						<div class="flex gap-2">
+							<button class="flex-1 py-2.5" onclick={refuse} disabled={busy}>Da, renunț</button>
+							<button
+								class="btn-secondary flex-1 py-2.5"
+								onclick={() => (confirmingRefuse = false)}
 								disabled={busy}>Nu</button
 							>
 						</div>

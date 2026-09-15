@@ -120,6 +120,8 @@ export const api = {
 
 	finishTask: (id: number) => request<Task>(`/api/tasks/${id}/finish`, { method: 'POST' }),
 
+	refuseTask: (id: number) => request<Task>(`/api/tasks/${id}/refuse`, { method: 'POST' }),
+
 	cancelTask: (id: number) =>
 		request<Task>(`/api/tasks/${id}`, {
 			method: 'PATCH',

@@ -19,6 +19,7 @@ import {
 } from '$lib/server/db/schema';
 import { generateSessionToken, hashSessionToken, SESSION_TTL_MS } from '$lib/server/session';
 import { hashPassword, verifyPassword } from '$lib/server/password';
+import { notifyGroup } from '$lib/server/group-notifier';
 import type {
 	AppNotification,
 	ChatMemberProfile,
@@ -914,6 +915,67 @@ export class TaskService {
 		return rows.map((r) => toVolunteer(r.volunteer));
 	}
 
+	/**
+	 * A volunteer withdraws from a task they hold. If no assignees remain the
+	 * task returns to `idle` (available again); the task's group and project
+	 * followers are told either way.
+	 */
+	async refuseTask(id: number, volunteerId: number): Promise<Task> {
+		const result = await this.db.transaction(async (tx) => {
+			const [task] = await tx.select().from(tasks).where(eq(tasks.id, id));
+			if (!task) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
+			if (task.status === 'finished' || task.status === 'canceled')
+				throw new ServiceError('task_not_working', `Sarcina ${id} nu mai este activă`);
+
+			const [assignment] = await tx
+				.select({ volunteerId: taskAssignees.volunteerId })
+				.from(taskAssignees)
+				.where(and(eq(taskAssignees.taskId, id), eq(taskAssignees.volunteerId, volunteerId)));
+			if (!assignment)
+				throw new ServiceError('not_assignee', 'Nu ești responsabil pentru această sarcină');
+
+			await tx
+				.delete(taskAssignees)
+				.where(and(eq(taskAssignees.taskId, id), eq(taskAssignees.volunteerId, volunteerId)));
+			await tx
+				.delete(taskCandidates)
+				.where(and(eq(taskCandidates.taskId, id), eq(taskCandidates.volunteerId, volunteerId)));
+
+			// Nobody left: the task is up for grabs again.
+			const [{ count }] = await tx
+				.select({ count: sql<number>`count(*)` })
+				.from(taskAssignees)
+				.where(eq(taskAssignees.taskId, id));
+			if (count === 0)
+				await tx.update(tasks).set({ status: 'idle', startedAt: null }).where(eq(tasks.id, id));
+
+			const [row] = await tx.select().from(tasks).where(eq(tasks.id, id));
+			return { task: toTask(row), becameAvailable: count === 0 };
+		});
+
+		if (result.task.projectId) await this.notifyProjectTaskRefused(result.task, volunteerId);
+
+		const who = await this.getVolunteer(volunteerId);
+		const name = who ? volunteerName(who) : `#${volunteerId}`;
+		if (result.becameAvailable) {
+			// Web-created tasks have no group to shout into and (often) no
+			// project; admins are the only audience that can re-open them.
+			if (result.task.projectId === null && result.task.groupChatId === null)
+				await this.notifyAdminsTaskAvailable(result.task, volunteerId);
+			notifyGroup(
+				result.task.groupChatId,
+				`↩ ${name} a renunțat la #${result.task.id} «${result.task.title}» — sarcina e din nou ` +
+					`disponibilă! Preia-o cu /accept_sarcina ${result.task.id}`
+			);
+		} else
+			notifyGroup(
+				result.task.groupChatId,
+				`↩ ${name} a renunțat la #${result.task.id} «${result.task.title}».`
+			);
+
+		return result.task;
+	}
+
 	async finishTask(id: number, volunteerId: number): Promise<Task> {
 		const now = new Date();
 		const result = await this.db.transaction(async (tx) => {
@@ -1306,6 +1368,40 @@ export class TaskService {
 		for (const { volunteerId } of followers) {
 			if (volunteerId === assigneeId || volunteerId === actorId) continue;
 			await this.enqueueNotification(volunteerId, text);
+		}
+	}
+
+	/** Queues "volunteer walked away" to every follower except the refuser. */
+	private async notifyProjectTaskRefused(task: Task, refuserId: number): Promise<void> {
+		if (!task.projectId) return;
+		const project = await this.getProject(task.projectId);
+		if (!project) return;
+		const who = await this.getVolunteer(refuserId);
+		const name = who ? volunteerName(who) : `#${refuserId}`;
+		const followers = await this.db
+			.select({ volunteerId: projectFollowers.volunteerId })
+			.from(projectFollowers)
+			.where(eq(projectFollowers.projectId, task.projectId));
+		const text = `↩ ${name} a renunțat la #${task.id} ${task.title} (din «${project.title}»)`;
+		for (const { volunteerId: followerId } of followers) {
+			if (followerId === refuserId) continue;
+			await this.enqueueNotification(followerId, text);
+		}
+	}
+
+	/**
+	 * Fallback audience for web-created tasks (no group, no project): the
+	 * admins who staff them. Fires only when the task is available again.
+	 */
+	private async notifyAdminsTaskAvailable(task: Task, refuserId: number): Promise<void> {
+		const admins = await this.db
+			.select({ id: volunteers.id })
+			.from(volunteers)
+			.where(inArray(volunteers.role, ['owner', 'admin']));
+		const text = `🔄 Sarcina #${task.id} «${task.title}» e din nou disponibilă.`;
+		for (const { id } of admins) {
+			if (id === refuserId) continue;
+			await this.enqueueNotification(id, text);
 		}
 	}
 

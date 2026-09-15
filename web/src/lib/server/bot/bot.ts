@@ -128,7 +128,7 @@ export function createBot(
 
 	bot.command('start', (ctx) =>
 		ctx.reply(
-			'Salut! Sunt ATBot, botul de sarcini.\n\nComenzi: /sarcina_noua, /sarcini, /sarcina, /accept_sarcina, /sarcina_gata, /anuleaza\n\nScrie /ajutor pentru instrucțiuni.'
+			'Salut! Sunt ATBot, botul de sarcini.\n\nComenzi: /sarcina_noua, /sarcini, /sarcina, /accept_sarcina, /sarcina_gata, /anuleaza, /renunt\n\nScrie /ajutor pentru instrucțiuni.'
 		)
 	);
 
@@ -144,6 +144,7 @@ export function createBot(
 				'Detalii despre o sarcină: /sarcina «id»\n' +
 				'Scurtătură: scrie /sarcina_5 pentru sarcina #5\n' +
 				'Anulează o sarcină: /anuleaza «id» (se confirmă înainte)\n' +
+				'Renunți la o sarcină: /renunt «id»\n' +
 				'Lista voluntarilor: /voluntari\n\n' +
 				appLine +
 				'Descrierea fiecărei comenzi o găsești în meniul de comenzi al botului.\n' +
@@ -368,8 +369,37 @@ export function createBot(
 		});
 	});
 
-	/** Confirmation callbacks for cancel/uncancel: `<action>:<id>:1` confirms. */
-	bot.callbackQuery(/^(?:cancel|uncancel):(\d+):([01])$/, async (ctx) => {
+	bot.command('renunt', async (ctx) => {
+		const v = await knownVolunteer(ctx);
+		if (!v) return;
+		const id = parseId(ctx.match);
+		if (id === null) {
+			await ctx.reply(USAGE_ID);
+			return;
+		}
+		const task = await service.getTask(id);
+		if (!task) {
+			await ctx.reply(`eroare: nu am găsit sarcina cu id-ul ${id}`);
+			return;
+		}
+		if (task.status === 'finished' || task.status === 'canceled') {
+			await ctx.reply('Sarcina nu mai este activă.');
+			return;
+		}
+		if (!task.assigneeIds.includes(v.id)) {
+			await ctx.reply('Nu ești responsabil pentru această sarcină.');
+			return;
+		}
+		await ctx.reply(`Sigur renunți la sarcina #${task.id}: «${esc(task.title)}»?`, {
+			parse_mode: 'HTML',
+			reply_markup: new InlineKeyboard()
+				.text('Da, renunț', `refuse:${id}:1`)
+				.text('Nu', `refuse:${id}:0`)
+		});
+	});
+
+	/** Confirmation callbacks for cancel/uncancel/refuse: `<action>:<id>:1` confirms. */
+	bot.callbackQuery(/^(?:cancel|uncancel|refuse):(\d+):([01])$/, async (ctx) => {
 		const v = await actor(ctx);
 		if (!v) {
 			await ctx.answerCallbackQuery({ text: 'Nu te găsesc în baza de date a voluntarilor.' });
@@ -377,18 +407,26 @@ export function createBot(
 		}
 		const [, idStr, confirmStr] = ctx.match;
 		const id = Number(idStr);
-		const confirm = confirmStr === '1';
-		if (!confirm) {
+		if (confirmStr === '0') {
 			await ctx.answerCallbackQuery({ text: 'Bine, rămâne neschimbată.' });
 			return;
 		}
 		try {
-			const doingCancel = ctx.callbackQuery.data?.startsWith('cancel:');
-			const task = await service.setStatus(id, doingCancel ? 'canceled' : 'idle', v.id);
-			await ctx.answerCallbackQuery({
-				text: doingCancel ? `Sarcina #${id} a fost anulată.` : `Sarcina #${id} a fost reactivată.`
-			});
-			await replyTask(ctx, service, task.id);
+			const action = ctx.callbackQuery.data;
+			let done: string;
+			if (action?.startsWith('cancel:')) {
+				await service.setStatus(id, 'canceled', v.id);
+				done = `Sarcina #${id} a fost anulată.`;
+			} else if (action?.startsWith('refuse:')) {
+				await service.refuseTask(id, v.id);
+				done = `Ai renunțat la sarcina #${id}. E din nou disponibilă.`;
+			} else {
+				await service.setStatus(id, 'idle', v.id);
+				done = `Sarcina #${id} a fost reactivată.`;
+			}
+			await ctx.answerCallbackQuery({ text: done });
+			const task = await service.getTask(id);
+			if (task) await replyTask(ctx, service, task.id);
 		} catch (e) {
 			if (e instanceof ServiceError) {
 				await ctx.answerCallbackQuery({ text: e.message });

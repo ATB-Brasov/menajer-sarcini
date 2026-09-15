@@ -7,6 +7,7 @@ import { SESSION_COOKIE } from '$lib/server/session';
 import { createBot } from '$lib/server/bot/bot';
 import { createScheduledJobs } from '$lib/server/bot/jobs';
 import { setupBotUi } from '$lib/server/bot/setup';
+import { setGroupMessenger } from '$lib/server/group-notifier';
 
 let started = false;
 
@@ -35,6 +36,7 @@ export async function init(): Promise<void> {
 		started = true; // guard against dev-HMR double start
 		const bot = createBot(token, service, env.WEBAPP_URL, env.MINIAPP_SHORT_NAME);
 		await setupBotUi(bot);
+		setGroupMessenger((chatId, text) => bot.api.sendMessage(chatId, text));
 		// Without MINIAPP_SHORT_NAME the t.me/<bot>/<app> direct links can't be
 		// built, so Mini App buttons fall back to plain links / private-only.
 		if (env.WEBAPP_URL && !env.MINIAPP_SHORT_NAME) {

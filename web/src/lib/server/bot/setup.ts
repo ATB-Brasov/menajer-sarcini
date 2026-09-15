@@ -8,6 +8,7 @@ const COMMANDS = [
 	{ command: 'sarcina', description: 'Detalii despre o sarcină' },
 	{ command: 'accept_sarcina', description: 'Ia o sarcină în lucru' },
 	{ command: 'sarcina_gata', description: 'Marchează sarcina ca terminată' },
+	{ command: 'renunt', description: 'Renunță la o sarcină' },
 	{ command: 'voluntari', description: 'Lista voluntarilor și punctele lor' },
 	{
 		command: 'sarcina_noua',

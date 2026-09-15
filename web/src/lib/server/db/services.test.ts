@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it } from 'vitest';
 import { createClient } from '@libsql/client';
 import { drizzle } from 'drizzle-orm/libsql';
 import * as schema from './schema';
 import { runMigrations } from './migrate';
 import { ServiceError, TaskService } from '../core/services';
+import { setGroupMessenger } from '../group-notifier';
 
 describe('TaskService', () => {
 	let service: TaskService;
@@ -101,6 +102,56 @@ describe('TaskService', () => {
 		await service.claimTask(capped.id, v.id);
 		await expect(service.claimTask(capped.id, w.id)).rejects.toMatchObject({
 			code: 'task_full'
+		} satisfies Partial<ServiceError>);
+	});
+
+	it('refusing a task unassigns the volunteer and returns it to idle', async () => {
+		const v = await service.upsertVolunteer({ telegramId: 42 });
+		const task = await service.createTask({ title: 'x' });
+		await service.claimTask(task.id, v.id);
+		expect((await service.getTask(task.id))?.status).toBe('working');
+
+		const after = await service.refuseTask(task.id, v.id);
+		expect(after.status).toBe('idle');
+		expect(after.startedAt).toBeNull();
+
+		const listed = await service.listTasks();
+		expect(listed.find((t) => t.id === task.id)?.assigneeIds).toEqual([]);
+	});
+
+	it('refusing keeps the task working when other assignees remain', async () => {
+		const v = await service.upsertVolunteer({ telegramId: 42 });
+		const w = await service.upsertVolunteer({ telegramId: 43 });
+		const task = await service.createTask({ title: 'x' });
+		await service.claimTask(task.id, v.id);
+		await service.claimTask(task.id, w.id);
+
+		const after = await service.refuseTask(task.id, v.id);
+		expect(after.status).toBe('working');
+
+		const listed = await service.listTasks();
+		expect(listed.find((t) => t.id === task.id)?.assigneeIds).toEqual([w.id]);
+	});
+
+	it('only the assignee can refuse their own task', async () => {
+		const v = await service.upsertVolunteer({ telegramId: 42 });
+		const w = await service.upsertVolunteer({ telegramId: 43 });
+		const task = await service.createTask({ title: 'x' });
+		await service.claimTask(task.id, v.id);
+
+		await expect(service.refuseTask(task.id, w.id)).rejects.toMatchObject({
+			code: 'not_assignee'
+		} satisfies Partial<ServiceError>);
+	});
+
+	it('cannot refuse a finished task', async () => {
+		const v = await service.upsertVolunteer({ telegramId: 42 });
+		const task = await service.createTask({ title: 'x' });
+		await service.claimTask(task.id, v.id);
+		await service.finishTask(task.id, v.id);
+
+		await expect(service.refuseTask(task.id, v.id)).rejects.toMatchObject({
+			code: 'task_not_working'
 		} satisfies Partial<ServiceError>);
 	});
 
@@ -1132,5 +1183,97 @@ describe('phase 2 — notifications', () => {
 		const plain = await service.createTask({ title: 'afară din proiect' }, admin.id);
 		await service.claimTask(plain.id, admin.id);
 		expect(await service.pendingNotifications()).toEqual([]);
+	});
+
+	it('notifies project followers when an assignee refuses', async () => {
+		const admin = await owner();
+		const follower = await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
+		const project = await service.createProject({ title: 'Campanie' }, admin.id);
+		await service.followProject(project.id, follower.id);
+		const task = await service.createTask({ title: 'afiș', projectId: project.id }, admin.id);
+		await service.markNotificationsSent((await service.pendingNotifications()).map((n) => n.id));
+
+		await service.claimTask(task.id, admin.id);
+		await service.markNotificationsSent((await service.pendingNotifications()).map((n) => n.id));
+
+		await service.refuseTask(task.id, admin.id);
+		const pending = await service.pendingNotifications();
+		expect(pending).toHaveLength(1);
+		expect(pending[0].volunteerId).toBe(follower.id);
+		expect(pending[0].text).toContain('renunțat');
+		expect(pending[0].text).toContain('afiș');
+	});
+});
+
+describe('group notifications on refuse', () => {
+	let service: TaskService;
+	let dbUrl: string;
+	let sent: { chatId: number; text: string }[];
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+		sent = [];
+		setGroupMessenger((chatId, text) => {
+			sent.push({ chatId, text });
+			return Promise.resolve();
+		});
+	});
+
+	afterEach(() => {
+		setGroupMessenger(null);
+	});
+
+	async function owner() {
+		await service.bootstrapOwner(1);
+		return (await service.getVolunteerByTelegramId(1))!;
+	}
+
+	it('refusing the last assignee announces the task is available in the group', async () => {
+		const admin = await owner();
+		await service.registerGroup({ chatId: -1001, title: 'Test' });
+		const volunteer = await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
+		const task = await service.createTask({ title: 'Sortare', groupChatId: -1001 }, admin.id);
+		await service.claimTask(task.id, volunteer.id);
+
+		const after = await service.refuseTask(task.id, volunteer.id);
+		expect(after.status).toBe('idle');
+		expect(sent).toHaveLength(1);
+		expect(sent[0].chatId).toBe(-1001);
+		expect(sent[0].text).toContain('disponibilă');
+		expect(sent[0].text).toContain('#' + task.id);
+	});
+
+	it('refusing while other assignees remain still posts a short message', async () => {
+		const admin = await owner();
+		const v = await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
+		const w = await service.upsertVolunteer({ telegramId: 43, firstName: 'Dan' });
+		await service.registerGroup({ chatId: -1001, title: 'Test' });
+		const task = await service.createTask({ title: 'Curățenie', groupChatId: -1001 }, admin.id);
+		await service.claimTask(task.id, v.id);
+		await service.claimTask(task.id, w.id);
+
+		const after = await service.refuseTask(task.id, v.id);
+		expect(after.status).toBe('working');
+		expect(sent).toHaveLength(1);
+		expect(sent[0].text).toContain('renunțat');
+		expect(sent[0].text).toContain('Ana');
+	});
+
+	it('web-only tasks notify admins when the last assignee refuses', async () => {
+		const admin = await owner();
+		const volunteer = await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
+		const task = await service.createTask({ title: 'Web task' }, admin.id);
+		await service.claimTask(task.id, volunteer.id);
+		await service.markNotificationsSent((await service.pendingNotifications()).map((n) => n.id));
+
+		await service.refuseTask(task.id, volunteer.id);
+		const pending = await service.pendingNotifications();
+		expect(pending).toHaveLength(1);
+		expect(pending[0].volunteerId).toBe(admin.id);
+		expect(pending[0].text).toContain('disponibilă');
+		expect(pending[0].text).toContain('#' + task.id);
 	});
 });
