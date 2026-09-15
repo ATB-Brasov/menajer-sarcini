@@ -126,6 +126,12 @@ export const api = {
 			body: JSON.stringify({ status: 'canceled' })
 		}),
 
+	uncancelTask: (id: number) =>
+		request<Task>(`/api/tasks/${id}`, {
+			method: 'PATCH',
+			body: JSON.stringify({ status: 'idle' })
+		}),
+
 	addNote: (id: number, text: string) =>
 		request<Note>(`/api/tasks/${id}/notes`, {
 			method: 'POST',

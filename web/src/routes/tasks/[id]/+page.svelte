@@ -20,6 +20,9 @@
 	let me = $derived(data.volunteer);
 	let error = $state<string | null>(null);
 	let busy = $state(false);
+	let confirmingFinish = $state(false);
+	let confirmingCancel = $state(false);
+	let confirmingUncancel = $state(false);
 
 	// All tasks, for the blocker picker (fetched client-side).
 	let allTasks = $state<TaskListItem[]>([]);
@@ -40,6 +43,9 @@
 	const isAssignee = $derived(me !== null && task?.assigneeIds.includes(me.id));
 	const canCancel = $derived(
 		task !== null && task.status === 'working' && me !== null && (isAdmin(me.role) || isAssignee)
+	);
+	const canUncancel = $derived(
+		task !== null && task.status === 'canceled' && me !== null && isAdmin(me.role)
 	);
 	const canEdit = $derived(me !== null && isAdmin(me.role));
 	const isAssigneeOrAdmin = $derived(me !== null && (isAssignee || isAdmin(me.role)));
@@ -84,8 +90,36 @@
 
 	const claim = () => act(() => api.claimTask(task!.id));
 	const raiseHand = () => act(() => api.raiseHand(task!.id));
-	const finish = () => act(() => api.finishTask(task!.id));
-	const cancel = () => act(() => api.cancelTask(task!.id));
+	const finish = () => {
+		if (!confirmingFinish) {
+			confirmingFinish = true;
+			confirmingCancel = false;
+			confirmingUncancel = false;
+			return;
+		}
+		confirmingFinish = false;
+		act(() => api.finishTask(task!.id));
+	};
+	const cancel = () => {
+		if (!confirmingCancel) {
+			confirmingCancel = true;
+			confirmingFinish = false;
+			confirmingUncancel = false;
+			return;
+		}
+		confirmingCancel = false;
+		act(() => api.cancelTask(task!.id));
+	};
+	const uncancel = () => {
+		if (!confirmingUncancel) {
+			confirmingUncancel = true;
+			confirmingFinish = false;
+			confirmingCancel = false;
+			return;
+		}
+		confirmingUncancel = false;
+		act(() => api.uncancelTask(task!.id));
+	};
 
 	async function addNote() {
 		if (!noteText.trim() || !task) return;
@@ -397,11 +431,57 @@
 				>
 					Terminată
 				</button>
+				{#if confirmingFinish}
+					<div class="bg-tg-secondary rounded-[10px] p-3">
+						<p class="text-danger mb-2 text-[13px]">Sigur ai terminat sarcina?</p>
+						<div class="flex gap-2">
+							<button class="flex-1 py-2.5" onclick={finish} disabled={busy}>Da, termină</button>
+							<button
+								class="btn-secondary flex-1 py-2.5"
+								onclick={() => (confirmingFinish = false)}
+								disabled={busy}>Nu</button
+							>
+						</div>
+					</div>
+				{/if}
 			{/if}
 			{#if canCancel}
 				<button class="bg-tg-secondary text-tg-danger w-full py-3" onclick={cancel} disabled={busy}>
 					Anulează
 				</button>
+				{#if confirmingCancel}
+					<div class="bg-tg-secondary rounded-[10px] p-3">
+						<p class="text-danger mb-2 text-[13px]">Sigur anulezi sarcina?</p>
+						<div class="flex gap-2">
+							<button class="flex-1 py-2.5" onclick={cancel} disabled={busy}>Da, anulează</button>
+							<button
+								class="btn-secondary flex-1 py-2.5"
+								onclick={() => (confirmingCancel = false)}
+								disabled={busy}>Nu</button
+							>
+						</div>
+					</div>
+				{/if}
+			{/if}
+		</div>
+	{:else if task.status === 'canceled' && canUncancel}
+		<div class="mb-4 flex flex-col gap-2">
+			<button class="bg-tg-secondary w-full py-3" onclick={uncancel} disabled={busy}>
+				Reactivează
+			</button>
+			{#if confirmingUncancel}
+				<div class="bg-tg-secondary rounded-[10px] p-3">
+					<p class="text-danger mb-2 text-[13px]">Sigur reactivezi sarcina?</p>
+					<div class="flex gap-2">
+						<button class="flex-1 py-2.5" onclick={uncancel} disabled={busy}>Da, reactivează</button
+						>
+						<button
+							class="btn-secondary flex-1 py-2.5"
+							onclick={() => (confirmingUncancel = false)}
+							disabled={busy}>Nu</button
+						>
+					</div>
+				</div>
 			{/if}
 		</div>
 	{/if}

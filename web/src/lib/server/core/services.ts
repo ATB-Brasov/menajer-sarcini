@@ -1047,6 +1047,12 @@ export class TaskService {
 				);
 		}
 
+		if (actorId !== undefined && status === 'idle' && existing.status === 'canceled') {
+			const actor = await this.getVolunteer(actorId);
+			if (!actor || !isAdminRole(actor.role))
+				throw new ServiceError('forbidden', 'Doar administratorii pot reactiva sarcinile anulate');
+		}
+
 		const [row] = await this.db.update(tasks).set({ status }).where(eq(tasks.id, id)).returning();
 		return toTask(row);
 	}

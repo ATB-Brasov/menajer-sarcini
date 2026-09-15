@@ -302,6 +302,30 @@ describe('volunteers & roles', () => {
 		expect(canceled.status).toBe('canceled');
 	});
 
+	it('admins can uncancel a canceled task back to idle', async () => {
+		await service.bootstrapOwner(1);
+		const ownerId = (await service.getVolunteerByTelegramId(1))!.id;
+		const task = await service.createTask({ title: 'y' }, ownerId);
+		const ana = await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
+		await service.claimTask(task.id, ana.id);
+		await service.setStatus(task.id, 'canceled', ownerId);
+		const restored = await service.setStatus(task.id, 'idle', ownerId);
+		expect(restored.status).toBe('idle');
+	});
+
+	it('volunteers cannot uncancel a task', async () => {
+		await service.bootstrapOwner(1);
+		const ownerId = (await service.getVolunteerByTelegramId(1))!.id;
+		const task = await service.createTask({ title: 'z' }, ownerId);
+		const ana = await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
+		const radu = await service.upsertVolunteer({ telegramId: 43, firstName: 'Radu' });
+		await service.claimTask(task.id, ana.id);
+		await service.setStatus(task.id, 'canceled', ownerId);
+		await expect(service.setStatus(task.id, 'idle', radu.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+	});
+
 	it('creates tasks with a description', async () => {
 		await service.bootstrapOwner(1);
 		const ownerId = (await service.getVolunteerByTelegramId(1))!.id;
