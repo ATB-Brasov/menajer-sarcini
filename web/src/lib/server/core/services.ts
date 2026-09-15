@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import type { Db } from '$lib/server/db';
 import {
 	chatMembers,
@@ -37,7 +37,16 @@ import type {
 	TaskUrgency,
 	Volunteer
 } from '$lib/types';
-import { EARLY_BONUS, URGENCY_BASE, isAdmin as isAdminRole, volunteerName } from '$lib/types';
+import {
+	EARLY_BONUS,
+	TRASH_RETENTION_MS,
+	URGENCY_BASE,
+	isAdmin as isAdminRole,
+	volunteerName
+} from '$lib/types';
+
+/** The connection handle a `db.transaction(cb)` receives (database or nested tx). */
+type DbTx = Parameters<Parameters<Db['transaction']>[0]>[0];
 
 export class ServiceError extends Error {
 	constructor(
@@ -110,6 +119,7 @@ function toTask(row: typeof tasks.$inferSelect): Task {
 		deadline: toNullableDate(row.deadline),
 		startedAt: toNullableDate(row.startedAt),
 		finishedAt: toNullableDate(row.finishedAt),
+		deletedAt: toNullableDate(row.deletedAt),
 		createdAt: toDate(row.createdAt).toISOString()
 	};
 }
@@ -619,7 +629,10 @@ export class TaskService {
 		if (!actor || !isAdminRole(actor.role))
 			throw new ServiceError('forbidden', 'Doar administratorii pot modifica sarcini');
 
-		const [existing] = await this.db.select().from(tasks).where(eq(tasks.id, id));
+		const [existing] = await this.db
+			.select()
+			.from(tasks)
+			.where(and(eq(tasks.id, id), isNull(tasks.deletedAt)));
 		if (!existing) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
 
 		const bonus = patch.bonus ?? existing.points - URGENCY_BASE[existing.urgency];
@@ -687,7 +700,7 @@ export class TaskService {
 					})
 					.from(taskDeps)
 					.innerJoin(tasks, eq(taskDeps.blockedById, tasks.id))
-					.where(inArray(taskDeps.taskId, ids)),
+					.where(and(inArray(taskDeps.taskId, ids), isNull(tasks.deletedAt))),
 				this.db
 					.select({ taskId: taskCandidates.taskId, count: sql<number>`count(*)` })
 					.from(taskCandidates)
@@ -749,7 +762,11 @@ export class TaskService {
 	}
 
 	async listTasks(): Promise<TaskListItem[]> {
-		const rows = await this.db.select().from(tasks).orderBy(tasks.id);
+		const rows = await this.db
+			.select()
+			.from(tasks)
+			.where(isNull(tasks.deletedAt))
+			.orderBy(tasks.id);
 		return this.assembleListItems(rows);
 	}
 
@@ -763,7 +780,7 @@ export class TaskService {
 			.select({ status: tasks.status })
 			.from(tasks)
 			.innerJoin(taskAssignees, eq(taskAssignees.taskId, tasks.id))
-			.where(eq(taskAssignees.volunteerId, volunteerId));
+			.where(and(eq(taskAssignees.volunteerId, volunteerId), isNull(tasks.deletedAt)));
 		let finished = 0;
 		let total = 0;
 		let inProgress = 0;
@@ -787,7 +804,10 @@ export class TaskService {
 	}
 
 	async getTask(id: number): Promise<TaskDetail | null> {
-		const [row] = await this.db.select().from(tasks).where(eq(tasks.id, id));
+		const [row] = await this.db
+			.select()
+			.from(tasks)
+			.where(and(eq(tasks.id, id), isNull(tasks.deletedAt)));
 		if (!row) return null;
 
 		const [noteRows, items] = await Promise.all([
@@ -798,7 +818,7 @@ export class TaskService {
 		const subtaskRows = await this.db
 			.select()
 			.from(tasks)
-			.where(eq(tasks.parentId, id))
+			.where(and(eq(tasks.parentId, id), isNull(tasks.deletedAt)))
 			.orderBy(tasks.id);
 
 		return { ...items[0], notes: noteRows.map(toNote), subtasks: subtaskRows.map(toTask) };
@@ -807,7 +827,10 @@ export class TaskService {
 	/** Claiming an open task: direct assignment unless capacity/curation says otherwise. */
 	async claimTask(id: number, volunteerId: number): Promise<Task> {
 		const result = await this.db.transaction(async (tx) => {
-			const [task] = await tx.select().from(tasks).where(eq(tasks.id, id));
+			const [task] = await tx
+				.select()
+				.from(tasks)
+				.where(and(eq(tasks.id, id), isNull(tasks.deletedAt)));
 			if (!task) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
 			if (task.status === 'finished' || task.status === 'canceled')
 				throw new ServiceError('task_not_idle', `Sarcina ${id} nu mai este activă`);
@@ -848,7 +871,10 @@ export class TaskService {
 
 	/** Raises a hand on a curated task (admin picks from the pool later). */
 	async raiseHand(id: number, volunteerId: number): Promise<void> {
-		const [task] = await this.db.select().from(tasks).where(eq(tasks.id, id));
+		const [task] = await this.db
+			.select()
+			.from(tasks)
+			.where(and(eq(tasks.id, id), isNull(tasks.deletedAt)));
 		if (!task) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
 		if (task.status === 'finished' || task.status === 'canceled')
 			throw new ServiceError('task_not_idle', `Sarcina ${id} nu mai este activă`);
@@ -868,7 +894,10 @@ export class TaskService {
 			throw new ServiceError('forbidden', 'Doar administratorii pot aproba voluntari');
 
 		const result = await this.db.transaction(async (tx) => {
-			const [task] = await tx.select().from(tasks).where(eq(tasks.id, id));
+			const [task] = await tx
+				.select()
+				.from(tasks)
+				.where(and(eq(tasks.id, id), isNull(tasks.deletedAt)));
 			if (!task) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
 
 			const [candidate] = await tx
@@ -922,7 +951,10 @@ export class TaskService {
 	 */
 	async refuseTask(id: number, volunteerId: number): Promise<Task> {
 		const result = await this.db.transaction(async (tx) => {
-			const [task] = await tx.select().from(tasks).where(eq(tasks.id, id));
+			const [task] = await tx
+				.select()
+				.from(tasks)
+				.where(and(eq(tasks.id, id), isNull(tasks.deletedAt)));
 			if (!task) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
 			if (task.status === 'finished' || task.status === 'canceled')
 				throw new ServiceError('task_not_working', `Sarcina ${id} nu mai este activă`);
@@ -979,7 +1011,10 @@ export class TaskService {
 	async finishTask(id: number, volunteerId: number): Promise<Task> {
 		const now = new Date();
 		const result = await this.db.transaction(async (tx) => {
-			const [task] = await tx.select().from(tasks).where(eq(tasks.id, id));
+			const [task] = await tx
+				.select()
+				.from(tasks)
+				.where(and(eq(tasks.id, id), isNull(tasks.deletedAt)));
 			if (!task) return null;
 
 			if (task.status === 'finished' || task.status === 'canceled')
@@ -1036,7 +1071,10 @@ export class TaskService {
 		});
 
 		if (!result || typeof result === 'string') {
-			const [existing] = await this.db.select().from(tasks).where(eq(tasks.id, id));
+			const [existing] = await this.db
+				.select()
+				.from(tasks)
+				.where(and(eq(tasks.id, id), isNull(tasks.deletedAt)));
 			if (!existing) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
 			if (result === 'not_assignee')
 				throw new ServiceError('not_assignee', 'Sarcina nu este asignată ție');
@@ -1074,7 +1112,10 @@ export class TaskService {
 	}
 
 	async addNote(taskId: number, authorId: number | null, text: string): Promise<Note> {
-		const [task] = await this.db.select().from(tasks).where(eq(tasks.id, taskId));
+		const [task] = await this.db
+			.select()
+			.from(tasks)
+			.where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt)));
 		if (!task) throw new ServiceError('task_not_found', `Sarcina ${taskId} nu există`);
 
 		const [row] = await this.db.insert(notes).values({ taskId, authorId, text }).returning();
@@ -1091,7 +1132,10 @@ export class TaskService {
 	}
 
 	async setStatus(id: number, status: TaskStatus, actorId?: number): Promise<Task> {
-		const [existing] = await this.db.select().from(tasks).where(eq(tasks.id, id));
+		const [existing] = await this.db
+			.select()
+			.from(tasks)
+			.where(and(eq(tasks.id, id), isNull(tasks.deletedAt)));
 		if (!existing) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
 
 		if (actorId !== undefined && status === 'canceled') {
@@ -1119,15 +1163,156 @@ export class TaskService {
 		return toTask(row);
 	}
 
+	// --- trash (soft delete + auto-purge) ---
+
+	/**
+	 * Moves a task to the trash (admin only): it disappears from every list and
+	 * can no longer be claimed or edited, but stays recoverable until the
+	 * scheduled job purges it after TRASH_RETENTION_MS. Subtasks go with their
+	 * parent — the one-level hierarchy stays atomic — and edges where the task
+	 * blocks something are dropped (a gone task can't keep others waiting).
+	 */
+	async trashTask(id: number, actorId: number): Promise<Task> {
+		const actor = await this.getVolunteer(actorId);
+		if (!actor || !isAdminRole(actor.role))
+			throw new ServiceError('forbidden', 'Doar administratorii pot șterge sarcini');
+
+		const deletedAt = new Date().toISOString();
+		const result = await this.db.transaction(async (tx) => {
+			const [row] = await tx.select().from(tasks).where(eq(tasks.id, id));
+			if (!row) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
+			if (row.deletedAt) throw new ServiceError('task_not_found', `Sarcina ${id} e deja în coș`);
+
+			const children = await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.parentId, id));
+			const ids = [id, ...children.map((c) => c.id)];
+			for (const tid of ids) await tx.update(tasks).set({ deletedAt }).where(eq(tasks.id, tid));
+			await tx.delete(taskDeps).where(inArray(taskDeps.blockedById, ids));
+
+			const [updated] = await tx.select().from(tasks).where(eq(tasks.id, id));
+			return updated;
+		});
+		return toTask(result);
+	}
+
+	/** Restores a trashed task (and its trash-mates from the same delete). */
+	async restoreTask(id: number, actorId: number): Promise<Task> {
+		const actor = await this.getVolunteer(actorId);
+		if (!actor || !isAdminRole(actor.role))
+			throw new ServiceError('forbidden', 'Doar administratorii pot restaura sarcini');
+
+		const result = await this.db.transaction(async (tx) => {
+			const [row] = await tx.select().from(tasks).where(eq(tasks.id, id));
+			if (!row || !row.deletedAt)
+				throw new ServiceError('task_not_found', `Sarcina ${id} nu este în coș`);
+
+			// Walk up to the highest trashed ancestor so restoring a subtask
+			// revives the whole group it was deleted with (never a lone task
+			// still hidden under a trashed parent).
+			let rootId = id;
+			let parentId = row.parentId;
+			while (parentId !== null) {
+				const [parent] = await tx.select().from(tasks).where(eq(tasks.id, parentId));
+				if (!parent || !parent.deletedAt) break;
+				rootId = parentId;
+				parentId = parent.parentId;
+			}
+
+			const [root] = await tx.select().from(tasks).where(eq(tasks.id, rootId));
+			const stamp = root?.deletedAt ?? row.deletedAt;
+			const group = await tx
+				.select({ id: tasks.id })
+				.from(tasks)
+				.where(
+					and(eq(tasks.deletedAt, stamp), or(eq(tasks.id, rootId), eq(tasks.parentId, rootId)))
+				);
+			const restoreIds = new Set(group.map((g) => g.id));
+			restoreIds.add(id);
+			await tx
+				.update(tasks)
+				.set({ deletedAt: null })
+				.where(inArray(tasks.id, [...restoreIds]));
+
+			const [updated] = await tx.select().from(tasks).where(eq(tasks.id, id));
+			return updated;
+		});
+		return toTask(result);
+	}
+
+	/** Lists everything currently in the trash (newest removal first). */
+	async listTrash(): Promise<TaskListItem[]> {
+		const rows = await this.db
+			.select()
+			.from(tasks)
+			.where(isNotNull(tasks.deletedAt))
+			.orderBy(desc(tasks.deletedAt), desc(tasks.id));
+		return this.assembleListItems(rows);
+	}
+
+	/** Hard-deletes one trashed task right now, without waiting for the timer. */
+	async purgeTrashTask(id: number, actorId: number): Promise<void> {
+		const actor = await this.getVolunteer(actorId);
+		if (!actor || !isAdminRole(actor.role))
+			throw new ServiceError('forbidden', 'Doar administratorii pot șterge definitiv sarcini');
+
+		await this.db.transaction(async (tx) => {
+			const [row] = await tx.select().from(tasks).where(eq(tasks.id, id));
+			if (!row) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
+			if (!row.deletedAt) throw new ServiceError('task_not_found', `Sarcina ${id} nu este în coș`);
+			await this.purgeTaskRows(tx, id);
+		});
+	}
+
+	/**
+	 * Removes trashed tasks older than the retention period. Called by the
+	 * periodic job; returns how many root tasks were purged.
+	 */
+	async purgeExpiredDeletedTasks(): Promise<number> {
+		const cutoff = new Date(Date.now() - TRASH_RETENTION_MS).toISOString();
+		const rows = await this.db
+			.select({ id: tasks.id })
+			.from(tasks)
+			.where(and(isNotNull(tasks.deletedAt), sql`${tasks.deletedAt} <= ${cutoff}`));
+		if (rows.length === 0) return 0;
+		await this.db.transaction(async (tx) => {
+			for (const { id } of rows) await this.purgeTaskRows(tx, id);
+		});
+		return rows.length;
+	}
+
+	/**
+	 * Eliminates a task and everything attached to it: dependency edges (both
+	 * directions), assignees, candidates, notes and ledger entries. Points
+	 * already awarded stay on the volunteers — only the ledger lines for the
+	 * vanished tasks are dropped, so the FK graph keeps its shape.
+	 */
+	private async purgeTaskRows(tx: DbTx, id: number): Promise<void> {
+		const children = await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.parentId, id));
+		const ids = [...children.map((c) => c.id), id];
+		await tx
+			.delete(taskDeps)
+			.where(or(inArray(taskDeps.taskId, ids), inArray(taskDeps.blockedById, ids)));
+		await tx.delete(taskAssignees).where(inArray(taskAssignees.taskId, ids));
+		await tx.delete(taskCandidates).where(inArray(taskCandidates.taskId, ids));
+		await tx.delete(notes).where(inArray(notes.taskId, ids));
+		await tx.delete(pointsEvents).where(inArray(pointsEvents.taskId, ids));
+		await tx.delete(tasks).where(inArray(tasks.id, ids));
+	}
+
 	// --- dependencies (blocked-by, soft) ---
 
 	/** Adds a `taskId` blocked-by `blockedById` edge, rejecting cycles. */
 	async addDependency(taskId: number, blockedById: number): Promise<void> {
 		if (taskId === blockedById)
 			throw new ServiceError('dependency_cycle', 'O sarcină nu poate depinde de ea însăși');
-		const [task] = await this.db.select().from(tasks).where(eq(tasks.id, taskId));
+		const [task] = await this.db
+			.select()
+			.from(tasks)
+			.where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt)));
 		if (!task) throw new ServiceError('task_not_found', `Sarcina ${taskId} nu există`);
-		const [blocker] = await this.db.select().from(tasks).where(eq(tasks.id, blockedById));
+		const [blocker] = await this.db
+			.select()
+			.from(tasks)
+			.where(and(eq(tasks.id, blockedById), isNull(tasks.deletedAt)));
 		if (!blocker) throw new ServiceError('task_not_found', `Sarcina ${blockedById} nu există`);
 
 		// Walk the blocker's own blockers; reaching taskId would close a cycle.
@@ -1183,6 +1368,7 @@ export class TaskService {
 			this.db
 				.select({ projectId: tasks.projectId, count: sql<number>`count(*)` })
 				.from(tasks)
+				.where(isNull(tasks.deletedAt))
 				.groupBy(tasks.projectId),
 			this.db
 				.select({ projectId: projectFollowers.projectId, count: sql<number>`count(*)` })
@@ -1243,7 +1429,10 @@ export class TaskService {
 		if (!actor || !isAdminRole(actor.role))
 			throw new ServiceError('forbidden', 'Doar administratorii pot asigna voluntari');
 
-		const [task] = await this.db.select().from(tasks).where(eq(tasks.id, taskId));
+		const [task] = await this.db
+			.select()
+			.from(tasks)
+			.where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt)));
 		if (!task) throw new ServiceError('task_not_found', `Sarcina ${taskId} nu există`);
 
 		await this.db.insert(taskAssignees).values({ taskId, volunteerId }).onConflictDoNothing();
@@ -1286,6 +1475,7 @@ export class TaskService {
 			.from(tasks)
 			.where(
 				and(
+					isNull(tasks.deletedAt),
 					sql`${tasks.remindedAt} IS NULL`,
 					ne(tasks.status, 'finished'),
 					ne(tasks.status, 'canceled'),
@@ -1317,6 +1507,7 @@ export class TaskService {
 				and(
 					eq(tasks.kind, 'event'),
 					eq(tasks.status, 'idle'),
+					isNull(tasks.deletedAt),
 					sql`${tasks.startDate} IS NOT NULL AND ${tasks.startDate} <= ${nowIso}`
 				)
 			)

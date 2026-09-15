@@ -3,6 +3,14 @@ import { handle, getService, parseBody, requireVolunteer, taskPatchSchema } from
 import { isAdmin } from '$lib/types';
 import type { RequestHandler } from './$types';
 
+/** Soft-deletes a task: it moves to the trash, purged automatically later. */
+export const DELETE: RequestHandler = async ({ params, request, locals }) =>
+	handle(async () => {
+		const volunteer = await requireVolunteer(request, locals);
+		const task = await getService().trashTask(Number(params.id), volunteer.id);
+		return json({ ok: true, task });
+	});
+
 export const PATCH: RequestHandler = async ({ params, request, locals }) =>
 	handle(async () => {
 		const volunteer = await requireVolunteer(request, locals);

@@ -89,6 +89,9 @@ export const tasks = sqliteTable(
 		deadline: text('deadline'),
 		startedAt: text('started_at'),
 		finishedAt: text('finished_at'),
+		// Soft-delete marker: the task sits in the trash (invisible everywhere)
+		// until restored or purged by the scheduled job after TRASH_RETENTION_MS.
+		deletedAt: text('deleted_at'),
 		createdAt: text('created_at')
 			.notNull()
 			.default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`)

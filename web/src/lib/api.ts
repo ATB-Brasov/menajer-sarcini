@@ -122,6 +122,15 @@ export const api = {
 
 	refuseTask: (id: number) => request<Task>(`/api/tasks/${id}/refuse`, { method: 'POST' }),
 
+	deleteTask: (id: number) =>
+		request<{ ok: boolean; task: Task }>(`/api/tasks/${id}`, { method: 'DELETE' }),
+
+	restoreTask: (id: number) => request<Task>(`/api/tasks/${id}/restore`, { method: 'POST' }),
+
+	listTrash: () => request<TaskListItem[]>('/api/trash'),
+
+	purgeTask: (id: number) => request<{ ok: boolean }>(`/api/trash/${id}`, { method: 'DELETE' }),
+
 	cancelTask: (id: number) =>
 		request<Task>(`/api/tasks/${id}`, {
 			method: 'PATCH',

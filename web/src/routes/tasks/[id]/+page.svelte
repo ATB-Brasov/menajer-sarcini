@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { invalidateAll } from '$app/navigation';
+	import { goto, invalidateAll } from '$app/navigation';
 	import { onMount, tick } from 'svelte';
 	import { api, STATUS_LABELS, volunteerName, isAdmin } from '$lib/api';
 	import {
 		KIND_LABELS,
+		TRASH_RETENTION_LABEL,
 		URGENCY_LABELS,
 		formatDateTime,
 		pointsBreakdown,
@@ -24,6 +25,7 @@
 	let confirmingCancel = $state(false);
 	let confirmingUncancel = $state(false);
 	let confirmingRefuse = $state(false);
+	let confirmingDelete = $state(false);
 
 	// All tasks, for the blocker picker (fetched client-side).
 	let allTasks = $state<TaskListItem[]>([]);
@@ -100,6 +102,7 @@
 			confirmingCancel = false;
 			confirmingUncancel = false;
 			confirmingRefuse = false;
+			confirmingDelete = false;
 			return;
 		}
 		confirmingFinish = false;
@@ -111,6 +114,7 @@
 			confirmingFinish = false;
 			confirmingUncancel = false;
 			confirmingRefuse = false;
+			confirmingDelete = false;
 			return;
 		}
 		confirmingCancel = false;
@@ -122,6 +126,7 @@
 			confirmingFinish = false;
 			confirmingCancel = false;
 			confirmingRefuse = false;
+			confirmingDelete = false;
 			return;
 		}
 		confirmingUncancel = false;
@@ -133,10 +138,38 @@
 			confirmingFinish = false;
 			confirmingCancel = false;
 			confirmingUncancel = false;
+			confirmingDelete = false;
 			return;
 		}
 		confirmingRefuse = false;
 		act(() => api.refuseTask(task!.id));
+	};
+
+	// Deleting moves the task to the trash; the task page no longer exists
+	// afterwards, so we navigate home instead of invalidating in place.
+	const del = async () => {
+		if (!confirmingDelete) {
+			confirmingDelete = true;
+			confirmingFinish = false;
+			confirmingCancel = false;
+			confirmingUncancel = false;
+			confirmingRefuse = false;
+			return;
+		}
+		confirmingDelete = false;
+		if (busy || !task) return;
+		busy = true;
+		error = null;
+		try {
+			await api.deleteTask(task.id);
+			haptic('success');
+			await goto(resolve('/'));
+		} catch (e) {
+			haptic('error');
+			error = e instanceof Error ? e.message : String(e);
+		} finally {
+			busy = false;
+		}
 	};
 
 	async function addNote() {
@@ -279,6 +312,15 @@
 				{/if}
 				{#if canEdit}
 					<button class={menuItem} onclick={openSubtaskForm}>Adaugă sub-sarcină</button>
+					<button
+						class="{menuItem} text-tg-danger"
+						onclick={() => {
+							menuOpen = false;
+							confirmingDelete = true;
+						}}
+					>
+						Șterge sarcina…
+					</button>
 				{/if}
 			</div>
 		</details>
@@ -519,6 +561,23 @@
 					</div>
 				</div>
 			{/if}
+		</div>
+	{/if}
+
+	{#if confirmingDelete}
+		<div class="bg-tg-secondary rounded-[10px] p-3">
+			<p class="text-danger mb-2 text-[13px]">
+				Sigur ștergi sarcina? Rămâne în coș pentru {TRASH_RETENTION_LABEL.toLowerCase()} și poate fi restaurată
+				până atunci.
+			</p>
+			<div class="flex gap-2">
+				<button class="flex-1 py-2.5" onclick={del} disabled={busy}>Da, șterge</button>
+				<button
+					class="btn-secondary flex-1 py-2.5"
+					onclick={() => (confirmingDelete = false)}
+					disabled={busy}>Nu</button
+				>
+			</div>
 		</div>
 	{/if}
 

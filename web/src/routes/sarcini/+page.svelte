@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { api } from '$lib/api';
+	import { resolve } from '$app/paths';
+	import { api, isAdmin } from '$lib/api';
 	import { invalidateAll } from '$app/navigation';
 	import TaskCard from '$lib/components/TaskCard.svelte';
 
@@ -80,7 +81,12 @@
 	const finish = (id: number) => act(id, api.finishTask);
 </script>
 
-<h1 class="pt-2 pb-3 text-xl font-bold">Toate sarcinile</h1>
+<div class="flex items-center justify-between pt-2 pb-3">
+	<h1 class="text-xl font-bold">Toate sarcinile</h1>
+	{#if me !== null && isAdmin(me.role)}
+		<a class="text-tg-link no-underline text-sm" href={resolve('/cos')}>Coș de gunoi</a>
+	{/if}
+</div>
 
 <div class="flex gap-2 overflow-x-auto pb-3">
 	{#each FILTERS as f (f.id)}

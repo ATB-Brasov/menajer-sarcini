@@ -1,6 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it } from 'vitest';
 import { createClient } from '@libsql/client';
 import { drizzle } from 'drizzle-orm/libsql';
+import { eq } from 'drizzle-orm';
 import * as schema from './schema';
 import { runMigrations } from './migrate';
 import { ServiceError, TaskService } from '../core/services';
@@ -1275,5 +1276,140 @@ describe('group notifications on refuse', () => {
 		expect(pending[0].volunteerId).toBe(admin.id);
 		expect(pending[0].text).toContain('disponibilă');
 		expect(pending[0].text).toContain('#' + task.id);
+	});
+});
+
+describe('trash and permanent deletion', () => {
+	let service: TaskService;
+	let dbUrl: string;
+	let db: ReturnType<typeof drizzle<typeof schema>>;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		db = drizzle(client, { schema });
+		service = new TaskService(db);
+	});
+
+	async function owner() {
+		await service.bootstrapOwner(1);
+		return (await service.getVolunteerByTelegramId(1))!;
+	}
+
+	it('only admins can trash, restore or purge', async () => {
+		const volunteer = await service.upsertVolunteer({ telegramId: 42 });
+		const task = await service.createTask({ title: 'x' });
+		await expect(service.trashTask(task.id, volunteer.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		});
+		const admin = await owner();
+		await service.trashTask(task.id, admin.id);
+		await expect(service.restoreTask(task.id, volunteer.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		});
+		await expect(service.purgeTrashTask(task.id, volunteer.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		});
+	});
+
+	it('trash hides the task from every view while it sits in the trash', async () => {
+		const admin = await owner();
+		const task = await service.createTask({ title: 'Secrete', assigneeIds: [admin.id] }, admin.id);
+
+		const deleted = await service.trashTask(task.id, admin.id);
+		expect(deleted.deletedAt).not.toBeNull();
+
+		expect(await service.listTasks()).toHaveLength(0);
+		expect(await service.getTask(task.id)).toBeNull();
+		expect(await service.getDashboardSummary(admin.id)).toEqual({
+			finished: 0,
+			total: 0,
+			inProgress: 0
+		});
+
+		const trash = await service.listTrash();
+		expect(trash).toHaveLength(1);
+		expect(trash[0].id).toBe(task.id);
+		expect(trash[0].deletedAt).not.toBeNull();
+
+		// a trashed task is unreachable for every action that targets live tasks
+		await expect(service.claimTask(task.id, admin.id)).rejects.toMatchObject({
+			code: 'task_not_found'
+		});
+		await expect(service.addNote(task.id, admin.id, 'memento')).rejects.toMatchObject({
+			code: 'task_not_found'
+		});
+		await expect(service.setStatus(task.id, 'canceled', admin.id)).rejects.toMatchObject({
+			code: 'task_not_found'
+		});
+	});
+
+	it('trashing a parent takes its subtasks along', async () => {
+		const admin = await owner();
+		const parent = await service.createTask({ title: 'P' }, admin.id);
+		const child = await service.createTask({ title: 'C', parentId: parent.id }, admin.id);
+
+		await service.trashTask(parent.id, admin.id);
+		expect(await service.listTasks()).toHaveLength(0);
+		expect(await service.listTrash()).toHaveLength(2);
+		expect(await service.getTask(child.id)).toBeNull();
+	});
+
+	it('restore revives the whole group deleted together', async () => {
+		const admin = await owner();
+		const parent = await service.createTask({ title: 'P' }, admin.id);
+		const child = await service.createTask({ title: 'C', parentId: parent.id }, admin.id);
+		const unrelated = await service.createTask({ title: 'U' }, admin.id);
+		await service.trashTask(parent.id, admin.id);
+
+		// restoring the child still revives the parent it was trashed with
+		const restored = await service.restoreTask(child.id, admin.id);
+		expect(restored.deletedAt).toBeNull();
+		expect(await service.listTrash()).toHaveLength(0);
+		expect(await service.listTasks()).toHaveLength(3);
+		expect(await service.getTask(parent.id)).not.toBeNull();
+		expect((await service.listTasks()).find((t) => t.id === unrelated.id)).toBeTruthy();
+	});
+
+	it('permanent purge removes the task and its data for good', async () => {
+		const admin = await owner();
+		const volunteer = await service.upsertVolunteer({ telegramId: 42 });
+		const task = await service.createTask({ title: 'T' }, admin.id);
+		await service.claimTask(task.id, volunteer.id);
+		await service.finishTask(task.id, volunteer.id);
+		await service.addNote(task.id, admin.id, 'memento');
+
+		const pointsAfterFinish = await service.getPoints(volunteer.id);
+		await service.trashTask(task.id, admin.id);
+		await service.purgeTrashTask(task.id, admin.id);
+
+		expect(await service.listTrash()).toHaveLength(0);
+		expect(await service.listTasks()).toHaveLength(0);
+		expect(await service.getTask(task.id)).toBeNull();
+		await expect(service.claimTask(task.id, volunteer.id)).rejects.toMatchObject({
+			code: 'task_not_found'
+		});
+		// points already awarded stay with the volunteer; only the ledger lines vanish
+		expect(await service.getPoints(volunteer.id)).toBe(pointsAfterFinish);
+		expect((await service.getPointsHistory(volunteer.id)).events).toHaveLength(0);
+	});
+
+	it('the cleanup job purges only trashed tasks past the retention window', async () => {
+		const admin = await owner();
+		const fresh = await service.createTask({ title: 'proaspat' });
+		const old = await service.createTask({ title: 'veche' });
+		await service.trashTask(fresh.id, admin.id);
+		await service.trashTask(old.id, admin.id);
+		await db
+			.update(schema.tasks)
+			.set({ deletedAt: new Date(Date.now() - 8 * 24 * 3600_000).toISOString() })
+			.where(eq(schema.tasks.id, old.id));
+
+		const purged = await service.purgeExpiredDeletedTasks();
+		expect(purged).toBe(1);
+		const trash = await service.listTrash();
+		expect(trash).toHaveLength(1);
+		expect(trash[0].id).toBe(fresh.id);
 	});
 });

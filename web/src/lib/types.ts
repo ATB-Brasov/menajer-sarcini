@@ -21,6 +21,17 @@ export const URGENCY_BASE: Record<TaskUrgency, number> = { low: 5, normal: 10, h
 /** Bonus for finishing a deadline-bound deliverable early. */
 export const EARLY_BONUS = 5;
 
+/** How long a trashed task stays in the trash before permanent deletion. */
+export const TRASH_RETENTION_MS = 7 * 24 * 3600_000;
+
+/** Human label for the retention period (shown next to delete/trash actions). */
+export const TRASH_RETENTION_LABEL = '7 zile';
+
+/** When a trashed task is permanently deleted (deletedAt + retention). */
+export function trashPurgesAt(deletedAt: string): string {
+	return new Date(new Date(deletedAt).getTime() + TRASH_RETENTION_MS).toISOString();
+}
+
 export type TaskKind = 'task' | 'event';
 
 export const KIND_LABELS: Record<TaskKind, string> = {
@@ -106,6 +117,8 @@ export interface Task {
 	deadline: string | null;
 	startedAt: string | null;
 	finishedAt: string | null;
+	/** Soft-delete marker: null while active, set while the task sits in the trash. */
+	deletedAt: string | null;
 	createdAt: string;
 }
 
