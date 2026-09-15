@@ -218,6 +218,58 @@
 	font-weight: 600;
 }
 
+/* Grouped, collapsible section on the task detail screen (Sub-sarcini) */
+@utility panel {
+	background: var(--tg-section-bg);
+	border: 1px solid var(--tg-separator);
+	border-radius: 12px;
+	padding: 0.75rem 0.9rem;
+}
+
+@utility panel-summary {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	cursor: pointer;
+	font-size: 0.95rem;
+	font-weight: 600;
+	color: var(--tg-hint);
+
+	&::-webkit-details-marker {
+		color: var(--tg-hint);
+	}
+}
+
+/* Compact metadata pill on the task detail screen (status, project, dates…) */
+@utility meta {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	font-size: 12px;
+	line-height: 1.3;
+	padding: 3px 9px;
+	border-radius: 999px;
+	background: var(--tg-secondary-bg);
+	color: var(--tg-hint);
+}
+
+/* Danger-tinted variant: blockers, overdue deadlines, high urgency */
+@utility meta-danger {
+	background: color-mix(in srgb, var(--color-tg-danger) 18%, var(--tg-bg));
+	color: var(--color-tg-danger);
+}
+
+/* Green-tinted keyword pill (task tags) */
+@utility tag {
+	font-size: 11px;
+	line-height: 1.3;
+	padding: 2px 8px;
+	border-radius: 6px;
+	background: color-mix(in srgb, var(--tg-button) 16%, var(--tg-bg));
+	color: var(--tg-button);
+}
+
 /* Two-way segmented control (Ale mele / Disponibile) */
 @utility segmented {
 	display: flex;

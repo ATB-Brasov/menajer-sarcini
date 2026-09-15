@@ -1,9 +1,15 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { invalidateAll } from '$app/navigation';
-	import { onMount } from 'svelte';
-	import { api, STATUS_LABELS, volunteerName, isAdmin, formatDate } from '$lib/api';
-	import { KIND_LABELS, URGENCY_LABELS, pointsBreakdown, type TaskListItem } from '$lib/types';
+	import { onMount, tick } from 'svelte';
+	import { api, STATUS_LABELS, volunteerName, isAdmin } from '$lib/api';
+	import {
+		KIND_LABELS,
+		URGENCY_LABELS,
+		formatDateTime,
+		pointsBreakdown,
+		type TaskListItem
+	} from '$lib/types';
 	import { haptic } from '$lib/telegram';
 
 	let { data } = $props();
@@ -37,6 +43,28 @@
 	);
 	const canEdit = $derived(me !== null && isAdmin(me.role));
 	const isAssigneeOrAdmin = $derived(me !== null && (isAssignee || isAdmin(me.role)));
+
+	// Only open tasks can stand in as blockers.
+	const blockerCandidates = $derived(
+		task
+			? allTasks.filter(
+					(t) =>
+						t.id !== task.id &&
+						t.status !== 'finished' &&
+						t.status !== 'canceled' &&
+						!task.blockedBy.some((b) => b.id === t.id)
+				)
+			: []
+	);
+
+	// The "···" menu holds the secondary actions: edit (admin), blocking and
+	// subtask creation. Visible only when at least one action applies.
+	const showMenu = $derived(Boolean(task) && (canEdit || blockerCandidates.length > 0));
+
+	// An admin can force-finish a task nobody has claimed yet. That's a valid
+	// override, but it's not the primary path, so it shouldn't compete visually
+	// with "Acceptă sarcina".
+	const finishIsOverride = $derived(canEdit && !isAssignee);
 
 	async function act(fn: () => Promise<unknown>) {
 		if (busy || !task) return;
@@ -93,26 +121,117 @@
 		if (!task || !blockerSel) return;
 		const blockerId = Number(blockerSel);
 		blockerSel = '';
-		await act(() => api.addDependency(task!.id, blockerId));
+		await act(async () => {
+			await api.addDependency(task.id, blockerId);
+			showBlockerPicker = false;
+		});
 	}
 
 	const removeBlocker = (blockerId: number) => act(() => api.removeDependency(task!.id, blockerId));
 
-	// Only open tasks can stand in as blockers.
-	const blockerCandidates = $derived(
+	// --- overflow menu + relations panel state ----------------
+	let menuOpen = $state(false);
+	let menuEl = $state<HTMLDetailsElement | null>(null);
+	let subsOpen = $state(false);
+	let subsBootstrapped = $state(false);
+	let showBlockerPicker = $state(false);
+	let subInput = $state<HTMLInputElement | null>(null);
+	let blockerSelect = $state<HTMLSelectElement | null>(null);
+
+	// Open the panel by default when it has content or the admin can add to
+	// it. Runs once per mount (navigation recreates the component).
+	$effect(() => {
+		if (!subsBootstrapped && task) {
+			subsBootstrapped = true;
+			if (task.subtasks.length > 0 || task.blockedBy.length > 0 || canEdit) subsOpen = true;
+		}
+	});
+
+	async function openBlockerPicker() {
+		menuOpen = false;
+		showBlockerPicker = true;
+		subsOpen = true;
+		await tick();
+		blockerSelect?.focus();
+	}
+
+	async function openSubtaskForm() {
+		menuOpen = false;
+		subsOpen = true;
+		await tick();
+		subInput?.focus();
+	}
+
+	// The relations panel (subtasks + blockers) only exists when there's
+	// something to see or to manage.
+	const showRelations = $derived(
 		task
-			? allTasks.filter(
-					(t) =>
-						t.id !== task.id &&
-						t.status !== 'finished' &&
-						t.status !== 'canceled' &&
-						!task.blockedBy.some((b) => b.id === t.id)
-				)
-			: []
+			? task.subtaskTotal > 0 ||
+					task.blockedBy.length > 0 ||
+					blockerCandidates.length > 0 ||
+					canEdit
+			: false
 	);
+
+	// Compact metadata chips under the title.
+	const assigneeText = $derived.by(() => {
+		if (!task) return '';
+		if (task.assigneeIds.length > 0) {
+			const list = task.assigneeIds.map((id) => displayName(id)).join(', ');
+			return task.neededAssignees !== null
+				? `${list} (${task.assigneeIds.length}/${task.neededAssignees})`
+				: list;
+		}
+		return task.neededAssignees !== null ? `${task.neededAssignees} locuri` : '';
+	});
+
+	const overdue = $derived(
+		task?.deadline != null &&
+			task.status !== 'finished' &&
+			task.status !== 'canceled' &&
+			new Date(task.deadline).getTime() < Date.now()
+	);
+
+	const menuItem =
+		'border-tg-separator bg-tg-section text-tg-text block w-full cursor-pointer border-b px-3.5 py-2.5 text-left text-[13px] no-underline last:border-b-0';
 </script>
 
-<a class="text-tg-link inline-block pb-1 no-underline" href={resolve('/')}>← înapoi</a>
+<svelte:window
+	onclick={(e) => {
+		if (menuOpen && e.target instanceof Node && menuEl && !menuEl.contains(e.target))
+			menuOpen = false;
+	}}
+/>
+
+<div class="flex items-start justify-between">
+	<a class="text-tg-link inline-block pb-1 no-underline" href={resolve('/')}>← înapoi</a>
+	{#if task && showMenu}
+		<details bind:open={menuOpen} bind:this={menuEl} class="relative">
+			<summary
+				class="text-tg-hint flex cursor-pointer list-none items-center p-1.5 [&::-webkit-details-marker]:hidden"
+			>
+				<svg viewBox="0 0 24 24" fill="currentColor" class="h-5 w-5" aria-hidden="true">
+					<circle cx="5" cy="12" r="1.6" />
+					<circle cx="12" cy="12" r="1.6" />
+					<circle cx="19" cy="12" r="1.6" />
+				</svg>
+			</summary>
+			<div
+				class="border-tg-separator bg-tg-section absolute top-9 right-0 z-20 w-52 overflow-hidden rounded-[10px] border"
+			>
+				{#if canEdit}
+					<a class={menuItem} href={resolve(`/tasks/${task.id}/edit`)}>Editează sarcina</a>
+				{/if}
+				{#if blockerCandidates.length > 0}
+					<button class={menuItem} onclick={openBlockerPicker}>Blochează pe…</button>
+				{/if}
+				{#if canEdit}
+					<button class={menuItem} onclick={openSubtaskForm}>Adaugă sub-sarcină</button>
+				{/if}
+			</div>
+		</details>
+	{/if}
+</div>
 
 {#if !task}
 	<p>Sarcina nu există.</p>
@@ -124,9 +243,9 @@
 			>
 		</p>
 	{/if}
-	<h1 class="pt-2 pb-1 text-xl font-bold">#{task.id} {task.title}</h1>
+	<h1 class="pt-1 pb-2 text-xl font-semibold">#{task.id} {task.title}</h1>
 
-	<p class="pb-2 text-sm">
+	<div class="flex flex-wrap items-center gap-1.5">
 		<span
 			class="badge {task.status === 'working'
 				? 'badge-working'
@@ -137,200 +256,290 @@
 						: ''}">{STATUS_LABELS[task.status]}</span
 		>
 		{#if task.urgency !== 'normal'}
-			<span class="badge {task.urgency === 'high' ? 'badge-canceled' : ''}">
+			<span class="meta {task.urgency === 'high' ? 'meta-danger' : ''}">
 				{URGENCY_LABELS[task.urgency]}
 			</span>
 		{/if}
 		{#if task.kind === 'event'}
-			<span class="badge">{KIND_LABELS.event}</span>
+			<span class="meta">{KIND_LABELS.event}</span>
 		{/if}
 		{#if task.projectId}
-			<a class="text-tg-link text-sm no-underline" href={resolve(`/proiecte/${task.projectId}`)}>
-				<span class="badge">📁 {task.projectTitle}</span>
+			<a class="no-underline" href={resolve(`/proiecte/${task.projectId}`)}>
+				<span class="meta">
+					<svg
+						class="h-3.5 w-3.5 shrink-0"
+						viewBox="0 0 24 24"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="1.5"
+						stroke-linecap="round"
+						stroke-linejoin="round"
+						aria-hidden="true"
+					>
+						<path
+							d="M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z"
+						/>
+					</svg>
+					{task.projectTitle}
+				</span>
 			</a>
 		{/if}
-		<span class="text-hint">· {task.points} puncte</span>
-		{#if canEdit}
-			· <a class="text-tg-link text-sm no-underline" href={resolve(`/tasks/${task.id}/edit`)}
-				>editează</a
-			>
+		{#if assigneeText}
+			<span class="meta">
+				<svg
+					class="h-3.5 w-3.5 shrink-0"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.5"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+					aria-hidden="true"
+				>
+					<path
+						d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z"
+					/>
+				</svg>
+				{assigneeText}
+			</span>
 		{/if}
-	</p>
+		<span class="meta" title={pointsBreakdown(task, task.finishedAt)}>{task.points} puncte</span>
+		{#if task.startDate}
+			<span class="meta">
+				<svg
+					class="h-3.5 w-3.5 shrink-0"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.5"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+					aria-hidden="true"
+				>
+					<path
+						d="M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 012.25-2.25h13.5A2.25 2.25 0 0121 7.5v11.25m-18 0A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75m-18 0v-7.5A2.25 2.25 0 015.25 9h13.5A2.25 2.25 0 0121 11.25v7.5"
+					/>
+				</svg>
+				{formatDateTime(task.startDate)}
+			</span>
+		{/if}
+		{#if task.deadline}
+			<span class="meta {overdue ? 'meta-danger' : ''}">
+				<svg
+					class="h-3.5 w-3.5 shrink-0"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.5"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+					aria-hidden="true"
+				>
+					<path d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+				</svg>
+				{formatDateTime(task.deadline)}
+			</span>
+		{/if}
+		{#if task.finishedAt}
+			<span class="meta">
+				<svg
+					class="h-3.5 w-3.5 shrink-0"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.5"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+					aria-hidden="true"
+				>
+					<path d="M4.5 12.75l6 6 9-13.5" />
+				</svg>
+				{formatDateTime(task.finishedAt)}
+			</span>
+		{/if}
+	</div>
 
-	{#if task.blockedBy.length > 0}
-		<p class="flex flex-wrap items-center gap-2 pb-2 text-sm">
-			{#each task.blockedBy as blocker (blocker.id)}
-				<span class="badge badge-canceled inline-flex items-center gap-1">
-					blocată de
-					<a class="text-tg-link" href={resolve(`/tasks/${blocker.id}`)}>#{blocker.id}</a>
-					<button
-						type="button"
-						class="text-tg-danger ml-1 text-xs"
-						title="Elimină dependența"
-						disabled={busy}
-						onclick={() => removeBlocker(blocker.id)}>×</button
-					>
-				</span>
+	{#if task.tags.length > 0}
+		<div class="flex flex-wrap gap-1.5 pt-2">
+			{#each task.tags as tag (tag)}
+				<span class="tag">{tag}</span>
 			{/each}
-		</p>
-	{/if}
-
-	{#if blockerCandidates.length > 0}
-		<form
-			class="mb-2 flex items-center gap-2"
-			onsubmit={(e) => {
-				e.preventDefault();
-				addBlocker();
-			}}
-		>
-			<select class="min-w-0 flex-1" bind:value={blockerSel}>
-				<option value="">Blochează pe…</option>
-				{#each blockerCandidates as t (t.id)}
-					<option value={String(t.id)}>#{t.id} {t.title}</option>
-				{/each}
-			</select>
-			<button type="submit" class="btn-small" disabled={busy || !blockerSel}>Adaugă</button>
-		</form>
+		</div>
 	{/if}
 
 	{#if task.description}
-		<p class="bg-tg-section mb-3 rounded-lg p-3 whitespace-pre-wrap">{task.description}</p>
+		<p class="bg-tg-secondary mt-3 mb-3 rounded-[10px] p-3 whitespace-pre-wrap">
+			{task.description}
+		</p>
 	{/if}
-
-	<dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 pb-3 text-sm">
-		<dt class="text-hint">Responsabili</dt>
-		<dd>
-			{#if task.assigneeIds.length > 0}
-				{task.assigneeIds.map(displayName).join(', ')}
-				{#if task.neededAssignees !== null}({task.assigneeIds.length}/{task.neededAssignees}){/if}
-			{:else}
-				—
-			{/if}
-		</dd>
-		{#if task.kind === 'event'}
-			<dt class="text-hint">Începe</dt>
-			<dd>{formatDate(task.startDate)}</dd>
-		{:else if task.startDate}
-			<dt class="text-hint">Start</dt>
-			<dd>{formatDate(task.startDate)}</dd>
-		{/if}
-		<dt class="text-hint">Termen</dt>
-		<dd>{formatDate(task.deadline)}</dd>
-		<dt class="text-hint">Început</dt>
-		<dd>{formatDate(task.startedAt)}</dd>
-		<dt class="text-hint">Sfîrșit</dt>
-		<dd>{formatDate(task.finishedAt)}</dd>
-		<dt class="text-hint">Puncte</dt>
-		<dd>{pointsBreakdown(task, task.finishedAt)}</dd>
-		{#if task.tags.length > 0}
-			<dt class="text-hint">Taguri</dt>
-			<dd>{task.tags.join(', ')}</dd>
-		{/if}
-	</dl>
 
 	{#if error}
-		<p class="text-danger">{error}</p>
+		<p class="text-danger pb-2">{error}</p>
 	{/if}
 
-	{#if task.subtasks.length > 0}
-		<h2 class="text-tg-hint pt-2 pb-2 text-base font-semibold">
-			Sub-sarcini ({task.subtaskTotal - task.subtaskOpen}/{task.subtaskTotal})
-		</h2>
-		<ul class="pb-2">
-			{#each task.subtasks as sub (sub.id)}
-				<li class="border-tg-separator border-b py-2 last:border-b-0">
-					<a class="text-tg-text no-underline" href={resolve(`/tasks/${sub.id}`)}>
-						#{sub.id}
-						{sub.title}
-					</a>
-					<span
-						class="badge {sub.status === 'working'
-							? 'badge-working'
-							: sub.status === 'finished'
-								? 'badge-finished'
-								: sub.status === 'canceled'
-									? 'badge-canceled'
-									: ''} ml-2">{STATUS_LABELS[sub.status]}</span
+	<!--
+		Primary actions right after identity + description: this is the question a
+		task screen exists to answer ("what do I do about this?"), so it shouldn't
+		be buried under metadata, subtasks and comments.
+	-->
+	{#if task.status !== 'finished' && task.status !== 'canceled'}
+		<div class="mb-4 flex flex-col gap-2">
+			{#if !isAssignee && !canEdit && task.requiresApproval}
+				<button class="w-full py-3" onclick={raiseHand} disabled={busy}>Mă ofer</button>
+			{:else if !isAssignee}
+				<button class="w-full py-3" onclick={claim} disabled={busy}>Acceptă sarcina</button>
+			{/if}
+			{#if isAssigneeOrAdmin}
+				<button
+					class="w-full py-3 {finishIsOverride ? 'btn-secondary' : ''}"
+					onclick={finish}
+					disabled={busy}
+				>
+					Terminată
+				</button>
+			{/if}
+			{#if canCancel}
+				<button class="bg-tg-secondary text-tg-danger w-full py-3" onclick={cancel} disabled={busy}>
+					Anulează
+				</button>
+			{/if}
+		</div>
+	{/if}
+
+	<!-- Relations (blockers + subtasks) live in one collapsible panel. -->
+	{#if showRelations}
+		<details class="panel mb-4" bind:open={subsOpen}>
+			<summary class="panel-summary">
+				<span>Sub-sarcini</span>
+				<span class="flex items-center gap-1.5">
+					{#if task.blockedBy.length > 0}
+						<span class="meta meta-danger">
+							{task.blockedBy.length === 1
+								? `#${task.blockedBy[0].id}`
+								: `${task.blockedBy.length} blocaje`}
+						</span>
+					{/if}
+					{#if task.subtaskTotal > 0}
+						<span class="meta">{task.subtaskTotal - task.subtaskOpen}/{task.subtaskTotal}</span>
+					{/if}
+				</span>
+			</summary>
+
+			<div class="pt-3">
+				{#if showBlockerPicker && blockerCandidates.length > 0}
+					<form
+						class="mb-3 flex items-center gap-2"
+						onsubmit={(e) => {
+							e.preventDefault();
+							addBlocker();
+						}}
 					>
-				</li>
-			{/each}
-		</ul>
-	{:else}
-		<h2 class="text-tg-hint pt-2 pb-1 text-base font-semibold">Sub-sarcini</h2>
+						<select class="min-w-0 flex-1" bind:value={blockerSel} bind:this={blockerSelect}>
+							<option value="">Alege sarcina blocantă…</option>
+							{#each blockerCandidates as t (t.id)}
+								<option value={String(t.id)}>#{t.id} {t.title}</option>
+							{/each}
+						</select>
+						<button type="submit" class="btn-small" disabled={busy || !blockerSel}>Adaugă</button>
+					</form>
+				{/if}
+
+				{#each task.blockedBy as blocker (blocker.id)}
+					<p class="text-hint mb-2 text-sm">
+						Blocată de
+						<a class="text-tg-link" href={resolve(`/tasks/${blocker.id}`)}
+							>#{blocker.id}
+							{blocker.title}</a
+						>
+						<button
+							type="button"
+							class="text-tg-danger ml-1 bg-transparent p-0 text-base leading-none"
+							title="Elimină dependența"
+							disabled={busy}
+							onclick={() => removeBlocker(blocker.id)}>×</button
+						>
+					</p>
+				{/each}
+
+				{#if task.subtasks.length > 0}
+					<ul class="border-tg-separator {task.blockedBy.length > 0 ? 'border-t' : ''}">
+						{#each task.subtasks as sub (sub.id)}
+							<li
+								class="border-tg-separator flex items-center justify-between gap-2 border-b py-2 text-sm last:border-b-0"
+							>
+								<a
+									class="text-tg-text min-w-0 flex-1 truncate no-underline"
+									href={resolve(`/tasks/${sub.id}`)}
+								>
+									#{sub.id}
+									{sub.title}
+								</a>
+								<span class="meta shrink-0">{STATUS_LABELS[sub.status]}</span>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+
+				{#if canEdit}
+					<form
+						class="mt-3 flex gap-2"
+						onsubmit={(e) => {
+							e.preventDefault();
+							addSubtask();
+						}}
+					>
+						<input
+							class="min-w-0 flex-1"
+							type="text"
+							placeholder="Titlul noii sub-sarcini…"
+							bind:value={subTitle}
+							bind:this={subInput}
+							maxlength={200}
+						/>
+						<button type="submit" class="btn-small" disabled={subBusy || !subTitle.trim()}>
+							{subBusy ? '…' : 'Adaugă'}
+						</button>
+					</form>
+					{#if subError}
+						<p class="text-danger pt-2">{subError}</p>
+					{/if}
+				{/if}
+			</div>
+		</details>
 	{/if}
 
-	{#if canEdit}
+	<!-- Comments flow directly in the page: no card, just the thread. -->
+	<div class="border-tg-separator mb-4 border-t pt-3">
+		<p class="text-hint mb-2 text-[13px]">Comentarii</p>
 		<form
-			class="mb-4 flex gap-2"
+			class="mb-1 flex items-center gap-2"
 			onsubmit={(e) => {
 				e.preventDefault();
-				addSubtask();
+				addNote();
 			}}
 		>
 			<input
 				class="min-w-0 flex-1"
 				type="text"
-				placeholder="Titlul noii sub-sarcini…"
-				bind:value={subTitle}
-				maxlength={200}
+				placeholder="Adaugă un comentariu…"
+				bind:value={noteText}
+				maxlength={2000}
 			/>
-			<button type="submit" class="btn-small" disabled={subBusy || !subTitle.trim()}>
-				{subBusy ? '…' : 'Adaugă'}
-			</button>
-		</form>
-		{#if subError}
-			<p class="text-danger pb-2">{subError}</p>
-		{/if}
-	{/if}
-
-	{#if task.status !== 'finished' && task.status !== 'canceled'}
-		{#if !isAssignee && !canEdit && task.requiresApproval}
-			<button class="my-2 w-full py-3" onclick={raiseHand} disabled={busy}>Mă ofer</button>
-		{:else if !isAssignee}
-			<button class="my-2 w-full py-3" onclick={claim} disabled={busy}>Acceptă sarcina</button>
-		{/if}
-		{#if isAssigneeOrAdmin}
-			<button class="my-2 w-full py-3" onclick={finish} disabled={busy}>Terminată ✓</button>
-		{/if}
-		{#if canCancel}
-			<button
-				class="bg-tg-secondary text-tg-danger mb-4 w-full py-3"
-				onclick={cancel}
-				disabled={busy}
+			<button type="submit" class="btn-secondary" disabled={busy || !noteText.trim()}
+				>Trimite</button
 			>
-				Anulează
-			</button>
+		</form>
+		{#if task.notes.length === 0}
+			<p class="text-hint pt-1 text-sm">Niciun comentariu.</p>
+		{:else}
+			<ul>
+				{#each task.notes as note (note.id)}
+					<li class="border-tg-separator border-b py-2 text-[13px] last:border-b-0">
+						<span class="text-hint">{note.authorId ? displayName(note.authorId) : 'anonim'}:</span>
+						{note.text}
+					</li>
+				{/each}
+			</ul>
 		{/if}
-	{/if}
-
-	<h2 class="text-tg-hint pt-2 pb-2 text-base font-semibold">Comentarii</h2>
-	<form
-		class="mb-4 flex gap-2"
-		onsubmit={(e) => {
-			e.preventDefault();
-			addNote();
-		}}
-	>
-		<input
-			class="min-w-0 flex-1"
-			type="text"
-			placeholder="Adaugă un comentariu…"
-			bind:value={noteText}
-			maxlength={2000}
-		/>
-		<button type="submit" disabled={busy || !noteText.trim()}>Trimite</button>
-	</form>
-
-	{#if task.notes.length === 0}
-		<p class="text-hint">Niciun comentariu.</p>
-	{:else}
-		<ul>
-			{#each task.notes as note (note.id)}
-				<li class="border-tg-separator border-b py-2 text-sm">
-					<span class="text-hint">{note.authorId ? displayName(note.authorId) : 'anonim'}:</span>
-					{note.text}
-				</li>
-			{/each}
-		</ul>
-	{/if}
+	</div>
 {/if}

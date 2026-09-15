@@ -183,6 +183,16 @@ export function formatShortDate(iso: string): string {
 	return d.toLocaleDateString('ro-RO', { day: 'numeric', month: 'short' });
 }
 
+/** Compact date+time for metadata chips (e.g. «18 sep, 18:00»). */
+export function formatDateTime(iso: string | null): string {
+	if (!iso) return '—';
+	const d = new Date(iso);
+	if (Number.isNaN(d.getTime())) return iso;
+	const date = d.toLocaleDateString('ro-RO', { day: 'numeric', month: 'short' });
+	const time = d.toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit' });
+	return `${date}, ${time}`;
+}
+
 export interface Note {
 	id: number;
 	taskId: number;
