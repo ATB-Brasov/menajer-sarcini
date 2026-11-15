@@ -1,6 +1,12 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { STATUS_LABELS, URGENCY_LABELS, formatShortDate, type TaskListItem } from '$lib/types';
+	import {
+		STATUS_LABELS,
+		URGENCY_LABELS,
+		formatShortDate,
+		telegramContextLink,
+		type TaskListItem
+	} from '$lib/types';
 	import { haptic } from '$lib/telegram';
 
 	let {
@@ -21,6 +27,8 @@
 	} = $props();
 
 	let busy = $state(false);
+	/** Link back to the Telegram message the task was created from (null: none). */
+	const contextLink = $derived(telegramContextLink(task));
 
 	const isAssignee = $derived(meId !== null && task.assigneeIds.includes(meId));
 	const canClaim = $derived(
@@ -76,9 +84,19 @@
 >
 	<div class="flex items-center justify-between gap-2">
 		<span class="text-hint text-xs">
-			#{task.id}{task.parentTitle ? ` · ↳ ${task.parentTitle}` : ''}{task.groupTitle
-				? ` · ${task.groupTitle}`
-				: ''}
+			#{task.id}{task.parentTitle ? ` · ↳ ${task.parentTitle}` : ''}
+			{#if task.groupTitle || contextLink}
+				·
+				{#if contextLink}
+					<!-- External Telegram URL, not a route — resolve() doesn't apply -->
+					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
+					<a href={contextLink} target="_blank" rel="noreferrer" class="underline">
+						{task.groupTitle ?? 'Telegram'} ↗
+					</a>
+				{:else}
+					{task.groupTitle}
+				{/if}
+			{/if}
 		</span>
 		<span
 			class="badge {task.status === 'working'

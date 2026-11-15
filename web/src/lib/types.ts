@@ -105,6 +105,11 @@ export interface Task {
 	assigneeId: number | null;
 	/** Telegram chat id where the task was created (null: web/legacy tasks). */
 	groupChatId: number | null;
+	/**
+	 * Message in that chat the task originates from: the replied-to message
+	 * (used as description) or the creation command (null: web/legacy tasks).
+	 */
+	sourceMessageId: number | null;
 	/** Work-breakdown parent (one level max). */
 	parentId: number | null;
 	/** Coordination scope (projects), independent of the hierarchy. */
@@ -122,9 +127,25 @@ export interface Task {
 	createdAt: string;
 }
 
-/** The worth of a task before finishing: base + admin bonus. */
+/** The worth of a task before finishing: base + manual bonus. */
 export function taskWorth(t: Pick<Task, 'urgency' | 'points'>): number {
 	return t.points;
+}
+
+/**
+ * Deep link to the Telegram message the task was created from, or null when
+ * there is nothing to link (web-created task, private chat, or a plain
+ * `group` chat — those have no t.me message links, only supergroups do).
+ */
+export function telegramContextLink(
+	t: Pick<Task, 'groupChatId' | 'sourceMessageId'>
+): string | null {
+	if (t.groupChatId === null || t.sourceMessageId === null) return null;
+	// Supergroup ids are -100<chatId>; plain group ids (small negatives) and
+	// private chats have no jumpable message links.
+	if (t.groupChatId > -1_000_000_000_000) return null;
+	const internalId = -t.groupChatId - 1_000_000_000_000;
+	return `https://t.me/c/${internalId}/${t.sourceMessageId}`;
 }
 
 /** Final award if finished now: worth + early bonus (deliverables only). */

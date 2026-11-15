@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareTasks, type Task } from './types';
+import { compareTasks, telegramContextLink, type Task } from './types';
 
 function makeTask(partial: Partial<Task> & { id: number }): Task {
 	return {
@@ -12,6 +12,7 @@ function makeTask(partial: Partial<Task> & { id: number }): Task {
 		startDate: null,
 		assigneeId: null,
 		groupChatId: null,
+		sourceMessageId: null,
 		parentId: null,
 		projectId: null,
 		neededAssignees: null,
@@ -122,5 +123,23 @@ describe('compareTasks', () => {
 		];
 		const sorted = [...tasks].sort((a, b) => compareTasks(a, b, 'relevance'));
 		expect(sorted.map((t) => t.id)).toEqual([3, 2, 4, 1]);
+	});
+});
+
+describe('telegramContextLink', () => {
+	it('builds a t.me/c link from a supergroup chat id', () => {
+		const link = telegramContextLink(
+			makeTask({ id: 1, groupChatId: -1001234567890, sourceMessageId: 42 })
+		);
+		expect(link).toBe('https://t.me/c/1234567890/42');
+	});
+
+	it('returns null without a chat, without a message, or for plain groups', () => {
+		expect(telegramContextLink(makeTask({ id: 1 }))).toBeNull();
+		expect(telegramContextLink(makeTask({ id: 1, groupChatId: -1001234567890 }))).toBeNull();
+		// plain `group` chats have no jumpable message links
+		expect(
+			telegramContextLink(makeTask({ id: 1, groupChatId: -483727, sourceMessageId: 1 }))
+		).toBeNull();
 	});
 });

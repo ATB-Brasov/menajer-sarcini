@@ -1562,3 +1562,30 @@ describe('password recovery (via linked Telegram)', () => {
 		expect(await service.resolveSession(token)).toBeNull();
 	});
 });
+
+describe('task source message reference', () => {
+	let service: TaskService;
+
+	beforeEach(async () => {
+		const dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	it('stores the originating Telegram message on bot-created tasks', async () => {
+		await service.bootstrapOwner(1);
+		const admin = (await service.getVolunteerByTelegramId(1))!;
+
+		const task = await service.createTask(
+			{ title: 'afis', groupChatId: -1001234567890, sourceMessageId: 42 },
+			admin.id
+		);
+		expect(task.sourceMessageId).toBe(42);
+		expect((await service.getTask(task.id))?.sourceMessageId).toBe(42);
+
+		// web-created tasks carry no reference
+		const web = await service.createTask({ title: 'web' }, admin.id);
+		expect(web.sourceMessageId).toBeNull();
+	});
+});

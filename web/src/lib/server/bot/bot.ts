@@ -267,8 +267,12 @@ export function createBot(
 			const chatType = ctx.chat?.type;
 			const groupChatId =
 				chatType === 'group' || chatType === 'supergroup' ? (ctx.chat?.id ?? null) : null;
+			// Keep a link back to the surrounding discussion: the replied-to
+			// message when present (it becomes the description), else the
+			// creation command itself.
+			const sourceMessageId = ctx.msg?.reply_to_message?.message_id ?? ctx.msg?.message_id ?? null;
 			const task = await service.createTask(
-				{ title, description, groupChatId, urgency, kind },
+				{ title, description, groupChatId, sourceMessageId, urgency, kind },
 				admin.id
 			);
 			const keyboard = editButton(task.id, ctx.chat?.type === 'private');

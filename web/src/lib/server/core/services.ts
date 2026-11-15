@@ -113,6 +113,7 @@ function toTask(row: typeof tasks.$inferSelect): Task {
 		startDate: toNullableDate(row.startDate),
 		assigneeId: row.assigneeId,
 		groupChatId: row.groupChatId,
+		sourceMessageId: row.sourceMessageId,
 		parentId: row.parentId,
 		projectId: row.projectId,
 		neededAssignees: row.neededAssignees,
@@ -136,6 +137,8 @@ export interface TaskInput {
 	title: string;
 	description?: string | null;
 	groupChatId?: number | null;
+	/** Telegram message id the task originates from (bot-created tasks). */
+	sourceMessageId?: number | null;
 	urgency?: TaskUrgency;
 	kind?: TaskKind;
 	startDate?: string | null;
@@ -697,6 +700,7 @@ export class TaskService {
 				title: input.title,
 				description: input.description ?? null,
 				groupChatId: input.groupChatId ?? null,
+				sourceMessageId: input.sourceMessageId ?? null,
 				urgency: input.urgency ?? 'normal',
 				kind: input.kind ?? 'task',
 				startDate: input.startDate ?? null,

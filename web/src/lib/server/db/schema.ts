@@ -69,6 +69,10 @@ export const tasks = sqliteTable(
 		// Telegram chat where the task was created (nullable: web-created or
 		// legacy tasks predate group tracking).
 		groupChatId: integer('group_chat_id'),
+		// Message in that chat the task originates from: the replied-to message
+		// (used as description) or the creation command itself. Lets members
+		// jump back to the surrounding discussion.
+		sourceMessageId: integer('source_message_id'),
 		urgency: text('urgency', { enum: taskUrgencies }).notNull().default('normal'),
 		// 'task' = deliverable (deadline semantics), 'event' = appointment
 		// (startDate is the scheduled time; no early bonus).
