@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import type { Db } from '$lib/server/db';
 import {
@@ -6,6 +6,7 @@ import {
 	groups,
 	notes,
 	notifications,
+	passwordResets,
 	pointsEvents,
 	projectFollowers,
 	projects,
@@ -61,6 +62,7 @@ export class ServiceError extends Error {
 			| 'account_disabled'
 			| 'invalid_credentials'
 			| 'invalid_password'
+			| 'invalid_code'
 			| 'email_taken'
 			| 'already_linked'
 			| 'group_not_found'
@@ -413,20 +415,7 @@ export class TaskService {
 
 	/** Email/username + password login. */
 	async verifyLogin(identifier: string, password: string): Promise<Volunteer> {
-		const needle = sql`lower(${identifier.trim()})`;
-		const [byEmail] = await this.db
-			.select()
-			.from(volunteers)
-			.where(sql`lower(${volunteers.email}) = ${needle}`)
-			.limit(1);
-		const [byUsername] = byEmail
-			? []
-			: await this.db
-					.select()
-					.from(volunteers)
-					.where(sql`lower(${volunteers.username}) = ${needle}`)
-					.limit(1);
-		const row = byEmail ?? byUsername;
+		const row = await this.findLoginRow(identifier);
 
 		if (!row || !row.passwordHash) {
 			// Burn comparable time so missing accounts are indistinguishable.
@@ -437,6 +426,26 @@ export class TaskService {
 			throw new ServiceError('invalid_credentials', 'Utilizator sau parolă incorecte');
 		if (!row.active) throw new ServiceError('account_disabled', 'Contul tău a fost dezactivat');
 		return toVolunteer(row);
+	}
+
+	/** Case-insensitive email, then username lookup (the login needle). */
+	private async findLoginRow(identifier: string) {
+		// Telegram handles are stored without the '@', but users type them with
+		// one (the placeholder even says @username) — strip any leading '@' so
+		// both spellings match. Emails never start with '@', so this is safe.
+		const needle = identifier.trim().replace(/^@+/, '').toLowerCase();
+		const [byEmail] = await this.db
+			.select()
+			.from(volunteers)
+			.where(sql`lower(${volunteers.email}) = ${needle}`)
+			.limit(1);
+		if (byEmail) return byEmail;
+		const [byUsername] = await this.db
+			.select()
+			.from(volunteers)
+			.where(sql`lower(${volunteers.username}) = ${needle}`)
+			.limit(1);
+		return byUsername ?? null;
 	}
 
 	/**
@@ -463,6 +472,93 @@ export class TaskService {
 			.update(volunteers)
 			.set({ passwordHash: await hashPassword(newPassword), mustSetPassword: false })
 			.where(eq(volunteers.id, volunteerId));
+	}
+
+	// --- password recovery (via the linked Telegram account) ---
+
+	/** Reset codes live 15 minutes and tolerate 5 wrong guesses before dying. */
+	private static RESET_TTL_MS = 15 * 60 * 1000;
+	private static MAX_RESET_ATTEMPTS = 5;
+
+	/**
+	 * Creates (or replaces) the 6-digit reset code for the account. Returns the
+	 * delivery target and the plaintext code for the caller to DM, or null for
+	 * unknown/disabled accounts and accounts without a linked Telegram — the
+	 * API answers generically either way, so nothing leaks.
+	 */
+	async requestPasswordReset(
+		identifier: string
+	): Promise<{ volunteerId: number; telegramId: number; code: string } | null> {
+		const row = await this.findLoginRow(identifier);
+		if (!row || !row.passwordHash || !row.active || !row.telegramId) return null;
+
+		const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+		const values = {
+			volunteerId: row.id,
+			codeHash: createHash('sha256').update(code).digest('hex'),
+			expiresAt: new Date(Date.now() + TaskService.RESET_TTL_MS).toISOString(),
+			attempts: 0,
+			createdAt: new Date().toISOString()
+		};
+		await this.db
+			.insert(passwordResets)
+			.values(values)
+			.onConflictDoUpdate({
+				target: passwordResets.volunteerId,
+				set: {
+					codeHash: values.codeHash,
+					expiresAt: values.expiresAt,
+					attempts: values.attempts,
+					createdAt: values.createdAt
+				}
+			});
+		return { volunteerId: row.id, telegramId: row.telegramId, code };
+	}
+
+	/**
+	 * Verifies the reset code and sets the new password. All of the
+	 * volunteer's sessions are revoked, so a stolen session dies with the
+	 * reset; the code (and its guess counter) is consumed.
+	 */
+	async resetPassword(identifier: string, code: string, newPassword: string): Promise<void> {
+		if (newPassword.length < 8)
+			throw new ServiceError('invalid_password', 'Parola trebuie să aibă cel puțin 8 caractere');
+
+		const row = await this.findLoginRow(identifier);
+		const [reset] = row
+			? await this.db.select().from(passwordResets).where(eq(passwordResets.volunteerId, row.id))
+			: [];
+		if (!row || !reset)
+			throw new ServiceError('invalid_code', 'Cod incorect sau expirat. Cere altul.');
+
+		if (Date.parse(reset.expiresAt) <= Date.now()) {
+			await this.db.delete(passwordResets).where(eq(passwordResets.volunteerId, row.id));
+			throw new ServiceError('invalid_code', 'Codul a expirat. Cere altul.');
+		}
+		if (reset.attempts >= TaskService.MAX_RESET_ATTEMPTS) {
+			await this.db.delete(passwordResets).where(eq(passwordResets.volunteerId, row.id));
+			throw new ServiceError('invalid_code', 'Prea multe încercări. Cere alt cod.');
+		}
+
+		// Constant-time compare of the sha256 digests (equal length by design).
+		const provided = createHash('sha256').update(code.trim()).digest('hex');
+		const matches =
+			provided.length === reset.codeHash.length &&
+			timingSafeEqual(Buffer.from(provided, 'hex'), Buffer.from(reset.codeHash, 'hex'));
+		if (!matches) {
+			await this.db
+				.update(passwordResets)
+				.set({ attempts: reset.attempts + 1 })
+				.where(eq(passwordResets.volunteerId, row.id));
+			throw new ServiceError('invalid_code', 'Cod incorect');
+		}
+
+		await this.db
+			.update(volunteers)
+			.set({ passwordHash: await hashPassword(newPassword), mustSetPassword: false })
+			.where(eq(volunteers.id, row.id));
+		await this.db.delete(sessions).where(eq(sessions.volunteerId, row.id));
+		await this.db.delete(passwordResets).where(eq(passwordResets.volunteerId, row.id));
 	}
 
 	/** Binds a (unclaimed) Telegram id to the authenticated account. */

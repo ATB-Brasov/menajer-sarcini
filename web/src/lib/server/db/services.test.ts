@@ -1429,3 +1429,136 @@ describe('trash and permanent deletion', () => {
 		expect(trash[0].id).toBe(fresh.id);
 	});
 });
+
+describe('password recovery (via linked Telegram)', () => {
+	let service: TaskService;
+	let db: ReturnType<typeof drizzle<typeof schema>>;
+
+	beforeEach(async () => {
+		const dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		db = drizzle(client, { schema });
+		service = new TaskService(db);
+	});
+
+	/** Web account with a (temp) password and a linked Telegram chat. */
+	async function linkedAccount(email: string, telegramId: number) {
+		const { volunteer, tempPassword } = await service.createAccount({ email });
+		await service.linkTelegram(volunteer.id, telegramId);
+		return { volunteer, tempPassword };
+	}
+
+	it('requests a code, resets the password and logs in with it', async () => {
+		const { volunteer: v, tempPassword: oldPassword } = await linkedAccount('ana@example.com', 42);
+
+		const reset = await service.requestPasswordReset('ANA@example.com');
+		expect(reset).not.toBeNull();
+		expect(reset!.telegramId).toBe(42);
+		expect(reset!.code).toMatch(/^\d{6}$/);
+
+		await service.resetPassword('ana@example.com', reset!.code, 'parola-noua-123');
+
+		// new password works, old one is dead
+		const me = await service.verifyLogin('ana@example.com', 'parola-noua-123');
+		expect(me.id).toBe(v.id);
+		await expect(service.verifyLogin('ana@example.com', oldPassword)).rejects.toMatchObject({
+			code: 'invalid_credentials'
+		} satisfies Partial<ServiceError>);
+		// no forced first-login change anymore
+		expect(me.mustSetPassword).toBe(false);
+	});
+
+	it('matches usernames typed with or without the leading @', async () => {
+		const { volunteer: v, tempPassword } = await linkedAccount('ana@example.com', 42);
+		await db
+			.update(schema.volunteers)
+			.set({ username: 'ana' })
+			.where(eq(schema.volunteers.id, v.id));
+
+		// login accepts @ana as well as ana
+		const byHandle = await service.verifyLogin('@ana', tempPassword);
+		expect(byHandle.id).toBe(v.id);
+		const byPlain = await service.verifyLogin('ana', tempPassword);
+		expect(byPlain.id).toBe(v.id);
+
+		// so does the recovery flow
+		const reset = await service.requestPasswordReset('@ana');
+		expect(reset!.telegramId).toBe(42);
+	});
+
+	it('answers null for unknown, disabled, telegram-less or password-less accounts', async () => {
+		// unknown identifier
+		expect(await service.requestPasswordReset('nimeni@example.com')).toBeNull();
+
+		// account without a linked Telegram
+		await service.createAccount({ email: 'fara-telegram@example.com' });
+		expect(await service.requestPasswordReset('fara-telegram@example.com')).toBeNull();
+
+		// Telegram-only account without a web password
+		await service.upsertVolunteer({ telegramId: 42 });
+		expect(await service.requestPasswordReset('42')).toBeNull();
+
+		// disabled account
+		const { volunteer: v } = await linkedAccount('ana@example.com', 43);
+		await service.bootstrapOwner(1);
+		const owner = (await service.getVolunteerByTelegramId(1))!;
+		await service.setActive(v.id, false, owner.id);
+		expect(await service.requestPasswordReset('ana@example.com')).toBeNull();
+	});
+
+	it('rejects wrong codes and dies after five guesses', async () => {
+		await linkedAccount('ana@example.com', 42);
+		const reset = await service.requestPasswordReset('ana@example.com');
+
+		for (let i = 0; i < 5; i++) {
+			await expect(
+				service.resetPassword('ana@example.com', '000000', 'parola-noua-123')
+			).rejects.toMatchObject({ code: 'invalid_code' } satisfies Partial<ServiceError>);
+		}
+		// the guess budget is exhausted: even the real code no longer verifies
+		await expect(
+			service.resetPassword('ana@example.com', reset!.code, 'parola-noua-123')
+		).rejects.toMatchObject({ code: 'invalid_code' } satisfies Partial<ServiceError>);
+	});
+
+	it('expired codes are rejected and cleaned up', async () => {
+		const v = await linkedAccount('ana@example.com', 42);
+		const reset = await service.requestPasswordReset('ana@example.com');
+		await db
+			.update(schema.passwordResets)
+			.set({ expiresAt: new Date(Date.now() - 1000).toISOString() })
+			.where(eq(schema.passwordResets.volunteerId, v.volunteer.id));
+
+		await expect(
+			service.resetPassword('ana@example.com', reset!.code, 'parola-noua-123')
+		).rejects.toMatchObject({ code: 'invalid_code' } satisfies Partial<ServiceError>);
+
+		// the dead row is gone: retrying needs a fresh request
+		const again = await service.requestPasswordReset('ana@example.com');
+		expect(again!.code).not.toBe(reset!.code);
+	});
+
+	it('a new request replaces the previous code', async () => {
+		await linkedAccount('ana@example.com', 42);
+		const first = await service.requestPasswordReset('ana@example.com');
+		const second = await service.requestPasswordReset('ana@example.com');
+
+		await expect(
+			service.resetPassword('ana@example.com', first!.code, 'parola-noua-123')
+		).rejects.toMatchObject({ code: 'invalid_code' } satisfies Partial<ServiceError>);
+		await service.resetPassword('ana@example.com', second!.code, 'parola-noua-123');
+		expect(await service.verifyLogin('ana@example.com', 'parola-noua-123')).not.toBeNull();
+	});
+
+	it('resetting the password revokes every session of the volunteer', async () => {
+		const { volunteer: v } = await linkedAccount('ana@example.com', 42);
+		const { token } = await service.createSession(v.id);
+		expect(await service.resolveSession(token)).not.toBeNull();
+
+		const reset = await service.requestPasswordReset('ana@example.com');
+		await service.resetPassword('ana@example.com', reset!.code, 'parola-noua-123');
+
+		expect(await service.resolveSession(token)).toBeNull();
+	});
+});

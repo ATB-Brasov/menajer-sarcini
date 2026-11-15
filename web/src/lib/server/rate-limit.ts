@@ -13,27 +13,44 @@ const MAX_ATTEMPTS = 8;
  */
 const buckets = new Map<string, Bucket>();
 
-export function checkLoginLimit(identifier: string): boolean {
-	const key = identifier.trim().toLowerCase();
+/** Slower window for password-reset codes: 3 per hour per identifier. */
+const RESET_WINDOW_MS = 60 * 60 * 1000;
+const RESET_MAX_REQUESTS = 3;
+const resetBuckets = new Map<string, Bucket>();
+
+function hit(map: Map<string, Bucket>, key: string, windowMs: number, max: number): boolean {
 	const now = Date.now();
-	const bucket = buckets.get(key);
+	const bucket = map.get(key);
 	if (!bucket || bucket.resetAt <= now) {
-		buckets.set(key, { count: 1, resetAt: now + WINDOW_MS });
+		map.set(key, { count: 1, resetAt: now + windowMs });
 		return true;
 	}
-	if (bucket.count >= MAX_ATTEMPTS) return false;
+	if (bucket.count >= max) return false;
 	bucket.count += 1;
 	return true;
+}
+
+function prune(map: Map<string, Bucket>): void {
+	const now = Date.now();
+	for (const [key, bucket] of map) {
+		if (bucket.resetAt <= now) map.delete(key);
+	}
+}
+
+export function checkLoginLimit(identifier: string): boolean {
+	return hit(buckets, identifier.trim().toLowerCase(), WINDOW_MS, MAX_ATTEMPTS);
+}
+
+export function checkResetRequestLimit(identifier: string): boolean {
+	return hit(resetBuckets, identifier.trim().toLowerCase(), RESET_WINDOW_MS, RESET_MAX_REQUESTS);
 }
 
 export function resetLoginLimit(identifier: string): void {
 	buckets.delete(identifier.trim().toLowerCase());
 }
 
-/** Keeps the map from growing forever between restarts. */
+/** Keeps the maps from growing forever between restarts. */
 export function pruneLoginLimits(): void {
-	const now = Date.now();
-	for (const [key, bucket] of buckets) {
-		if (bucket.resetAt <= now) buckets.delete(key);
-	}
+	prune(buckets);
+	prune(resetBuckets);
 }

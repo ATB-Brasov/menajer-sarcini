@@ -249,6 +249,24 @@ export const sessions = sqliteTable(
 	(table) => [index('sessions_volunteer_id_idx').on(table.volunteerId)]
 );
 
+/**
+ * One-time password-reset codes, delivered as Telegram DMs to the linked
+ * account. One active row per volunteer — a new request replaces the code
+ * (the previous one stops verifying).
+ */
+export const passwordResets = sqliteTable('password_resets', {
+	volunteerId: integer('volunteer_id')
+		.primaryKey()
+		.references(() => volunteers.id),
+	// sha256 of the 6-digit code, so a DB leak can't read off the code.
+	codeHash: text('code_hash').notNull(),
+	attempts: integer('attempts').notNull().default(0),
+	expiresAt: text('expires_at').notNull(),
+	createdAt: text('created_at')
+		.notNull()
+		.$defaultFn(() => new Date().toISOString())
+});
+
 export const notes = sqliteTable(
 	'notes',
 	{

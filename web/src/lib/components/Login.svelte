@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { browser } from '$app/environment';
 	import { invalidateAll } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { api, ApiError } from '$lib/api';
 	import { getInitData, type WidgetUser } from '$lib/telegram';
 	import TelegramWidget from '$lib/components/TelegramWidget.svelte';
@@ -79,6 +80,8 @@
 		{#if error}
 			<p class="text-danger">{error}</p>
 		{/if}
+
+		<a href={resolve('/recuperare')} class="text-hint text-xs underline">Ai uitat parola?</a>
 
 		{#if botUser}
 			<div class="flex w-full max-w-xs flex-col items-center gap-2 pt-3">

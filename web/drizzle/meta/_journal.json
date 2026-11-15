@@ -64,6 +64,13 @@
       "when": 1789480000000,
       "tag": "0008_supreme_morlun",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1794762642765,
+      "tag": "0009_password_resets",
+      "breakpoints": true
     }
   ]
 }

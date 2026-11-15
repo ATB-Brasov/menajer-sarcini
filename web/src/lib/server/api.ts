@@ -55,6 +55,19 @@ const changePasswordSchema = z.object({
 	newPassword: z.string().min(8).max(200)
 });
 
+const forgotPasswordSchema = z.object({
+	identifier: z.string().trim().min(1).max(200)
+});
+
+const resetPasswordSchema = z.object({
+	identifier: z.string().trim().min(1).max(200),
+	code: z
+		.string()
+		.trim()
+		.regex(/^\d{6}$/, 'Codul are 6 cifre'),
+	newPassword: z.string().min(8).max(200)
+});
+
 const accountSchema = z.object({
 	email: z.string().trim().min(3).max(200),
 	firstName: z.string().trim().min(1).max(100).optional(),
@@ -124,6 +137,7 @@ const ERROR_STATUS: Record<ServiceError['code'], number> = {
 	account_disabled: 403,
 	invalid_credentials: 401,
 	invalid_password: 400,
+	invalid_code: 400,
 	task_not_idle: 409,
 	task_not_working: 409,
 	approval_required: 409,
@@ -185,6 +199,8 @@ export {
 	roleSchema,
 	loginSchema,
 	changePasswordSchema,
+	forgotPasswordSchema,
+	resetPasswordSchema,
 	accountSchema,
 	activeSchema,
 	widgetSchema,

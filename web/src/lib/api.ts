@@ -246,6 +246,18 @@ export const api = {
 			body: JSON.stringify({ currentPassword, newPassword })
 		}),
 
+	forgotPassword: (identifier: string) =>
+		request<{ ok: boolean }>('/api/auth/forgot-password', {
+			method: 'POST',
+			body: JSON.stringify({ identifier })
+		}),
+
+	resetPassword: (identifier: string, code: string, newPassword: string) =>
+		request<{ ok: boolean }>('/api/auth/reset-password', {
+			method: 'POST',
+			body: JSON.stringify({ identifier, code, newPassword })
+		}),
+
 	linkTelegram: (user: {
 		id: number;
 		first_name?: string;

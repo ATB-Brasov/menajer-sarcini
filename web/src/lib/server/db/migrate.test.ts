@@ -20,6 +20,7 @@ describe('runMigrations', () => {
 			'groups',
 			'notes',
 			'notifications',
+			'password_resets',
 			'points_events',
 			'project_followers',
 			'projects',

@@ -7,6 +7,7 @@
 	import { api, ApiError } from '$lib/api';
 	import { DEV_USER_ID } from '$lib/api';
 	import { initTelegram, getInitData, getStartParam, haptic } from '$lib/telegram';
+	import { page } from '$app/state';
 	import Login from '$lib/components/Login.svelte';
 	import BottomNav from '$lib/components/BottomNav.svelte';
 
@@ -129,6 +130,11 @@
 		{@render children()}
 	</main>
 	<BottomNav />
+{:else if page.url.pathname === '/recuperare'}
+	<!-- Recovery must be reachable while logged out, over the Login gate -->
+	<main class="mx-auto w-full max-w-md px-4 pt-3 pb-24">
+		{@render children()}
+	</main>
 {:else}
 	<Login />
 {/if}
