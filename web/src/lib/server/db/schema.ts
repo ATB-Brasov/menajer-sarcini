@@ -53,6 +53,11 @@ export type TaskRootKind = (typeof taskRootKinds)[number];
 export const scopeKinds = ['global', 'department', 'project'] as const;
 export type ScopeKind = (typeof scopeKinds)[number];
 
+/** Join eligibility of a project (Robotyaga §3/§7): global = anyone may
+ * join, department = only members of its linked departments. */
+export const projectScopes = ['global', 'department'] as const;
+export type ProjectScope = (typeof projectScopes)[number];
+
 /** Suggestion lifecycle (Robotyaga §5.1): pending → accepted | rejected(→stale). */
 export const suggestionStatuses = ['pending', 'accepted', 'rejected'] as const;
 export type SuggestionStatus = (typeof suggestionStatuses)[number];
@@ -281,7 +286,7 @@ export const projects = sqliteTable('projects', {
 	// Join eligibility (Robotyaga §3/§7): 'global' = anyone may join,
 	// 'department' = only members of its linked departments. Legacy
 	// projects are seeded as 'global' (followers were free to follow).
-	scope: text('scope', { enum: scopeKinds }).notNull().default('global'),
+	scope: text('scope', { enum: projectScopes }).notNull().default('global'),
 	status: text('status', { enum: projectStatuses }).notNull().default('active'),
 	createdAt: text('created_at')
 		.notNull()
