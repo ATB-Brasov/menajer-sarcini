@@ -58,6 +58,14 @@ export type ScopeKind = (typeof scopeKinds)[number];
 export const projectScopes = ['global', 'department'] as const;
 export type ProjectScope = (typeof projectScopes)[number];
 
+/**
+ * What a Telegram chat is bound to (Robotyaga §10): every chat links to
+ * exactly one level and inherits that level's notification filter.
+ * `linkId` carries the organisation/department/project id for the kind.
+ */
+export const chatLinkKinds = ['org', 'department', 'project'] as const;
+export type ChatLinkKind = (typeof chatLinkKinds)[number];
+
 /** Suggestion lifecycle (Robotyaga §5.1): pending → accepted | rejected(→stale). */
 export const suggestionStatuses = ['pending', 'accepted', 'rejected'] as const;
 export type SuggestionStatus = (typeof suggestionStatuses)[number];
@@ -402,6 +410,10 @@ export const groups = sqliteTable(
 		title: text('title'),
 		department: text('department'),
 		defaultTags: text('default_tags'),
+		// Level binding (Robotyaga §10): org (implicit, link_id = org id) |
+		// department | project. Polymorphic id, no FK.
+		linkKind: text('link_kind', { enum: chatLinkKinds }).notNull().default('org'),
+		linkId: integer('link_id').notNull().default(1),
 		// Tasks created in this chat (via the bot) land in this project unless
 		// the caller picked one explicitly.
 		defaultProjectId: integer('default_project_id').references(() => projects.id),

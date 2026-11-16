@@ -2051,3 +2051,122 @@ describe('departments — CRUD & writer rules (Robotyaga §3/§4)', () => {
 		expect(mCtx.departments).toEqual([]);
 	});
 });
+
+describe('chat→level linking (Robotyaga §10)', () => {
+	let service: TaskService;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-link-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	async function owner() {
+		await service.bootstrapOwner(1);
+		return (await service.getVolunteerByTelegramId(1))!;
+	}
+
+	it('binding validation: targets must exist, projects must be active', async () => {
+		const o = await owner();
+		const g = await service.registerGroup({ chatId: -100123, title: 'Chat' });
+
+		// org = the single-organisation default
+		const orgLinked = await service.updateGroup(g.id, { linkKind: 'org', linkId: null });
+		expect(orgLinked.linkKind).toBe('org');
+		expect(orgLinked.linkId).toBe(1);
+
+		await expect(
+			service.updateGroup(g.id, { linkKind: 'department', linkId: null })
+		).rejects.toMatchObject({ code: 'department_not_found' } satisfies Partial<ServiceError>);
+		await expect(
+			service.updateGroup(g.id, { linkKind: 'department', linkId: 9999 })
+		).rejects.toMatchObject({ code: 'department_not_found' } satisfies Partial<ServiceError>);
+
+		const dept = await service.createDepartment('Dezvoltare', o.id);
+		const linked = await service.updateGroup(g.id, { linkKind: 'department', linkId: dept.id });
+		expect(linked.linkKind).toBe('department');
+		expect(linked.linkId).toBe(dept.id);
+
+		await expect(
+			service.updateGroup(g.id, { linkKind: 'project', linkId: 9999 })
+		).rejects.toMatchObject({ code: 'project_not_found' } satisfies Partial<ServiceError>);
+		const p = await service.createProject({ title: 'Campanie' }, o.id);
+		await service.updateProject(p.id, { status: 'archived' });
+		await expect(
+			service.updateGroup(g.id, { linkKind: 'project', linkId: p.id })
+		).rejects.toMatchObject({ code: 'project_archived' } satisfies Partial<ServiceError>);
+
+		const live = await service.createProject({ title: 'Activ' }, o.id);
+		const projLinked = await service.updateGroup(g.id, {
+			linkKind: 'project',
+			linkId: live.id
+		});
+		expect(projLinked.linkKind).toBe('project');
+		expect(projLinked.linkId).toBe(live.id);
+	});
+
+	it('tasks created in a bound chat inherit the level as their root', async () => {
+		const o = await owner();
+		const dept = await service.createDepartment('Dezvoltare', o.id);
+		const project = await service.createProject({ title: 'Campanie' }, o.id);
+
+		// department-bound chat → department root, no project carried
+		const deptChat = await service.registerGroup({ chatId: -1001, title: 'Dept chat' });
+		await service.updateGroup(deptChat.id, { linkKind: 'department', linkId: dept.id });
+		const t = await service.createTask({ title: 'd', groupChatId: -1001 }, o.id);
+		expect(t.rootKind).toBe('department');
+		expect(t.rootId).toBe(dept.id);
+		expect(t.projectId).toBeNull();
+
+		// subtask inherits the parent root exactly — the chat link cannot retarget it
+		const sub = await service.createTask({ title: 's', parentId: t.id }, o.id);
+		expect(sub.rootKind).toBe('department');
+		expect(sub.rootId).toBe(dept.id);
+
+		// project-bound chat → project root (no legacy defaultProjectId needed)
+		const projChat = await service.registerGroup({ chatId: -1002, title: 'Proj chat' });
+		await service.updateGroup(projChat.id, { linkKind: 'project', linkId: project.id });
+		const pt = await service.createTask({ title: 'p', groupChatId: -1002 }, o.id);
+		expect(pt.rootKind).toBe('project');
+		expect(pt.rootId).toBe(project.id);
+		expect(pt.projectId).toBe(project.id);
+
+		// org-bound chat keeps the legacy defaultProjectId behavior
+		const legacy = await service.createProject({ title: 'Vechi' }, o.id);
+		await service.registerGroup({ chatId: -1003, defaultProjectId: legacy.id });
+		const ot = await service.createTask({ title: 'o', groupChatId: -1003 }, o.id);
+		expect(ot.rootKind).toBe('project');
+		expect(ot.projectId).toBe(legacy.id);
+
+		// unbound chat (web-style, no link data) stays global
+		const g = await service.createTask({ title: 'web' }, o.id);
+		expect(g.rootKind).toBe('global');
+	});
+
+	it('creation at a bound root follows the permission matrix', async () => {
+		const o = await owner();
+		const adm = await service.upsertVolunteer({ telegramId: 77 });
+		await service.setRole(adm.id, 'administrator', o.id);
+		const m = await service.upsertVolunteer({ telegramId: 42 });
+		const dept = await service.createDepartment('Dezvoltare', o.id);
+		const chat = await service.registerGroup({ chatId: -1001, title: 'Dept chat' });
+		await service.updateGroup(chat.id, { linkKind: 'department', linkId: dept.id });
+
+		// administrator outside the department: refused at that root
+		await expect(
+			service.createTask({ title: 'x', groupChatId: -1001 }, adm.id)
+		).rejects.toMatchObject({ code: 'forbidden' } satisfies Partial<ServiceError>);
+		// plain member without scopes: refused too
+		await expect(
+			service.createTask({ title: 'x', groupChatId: -1001 }, m.id)
+		).rejects.toMatchObject({ code: 'forbidden' } satisfies Partial<ServiceError>);
+
+		// membership in the department grants creation there (D3: admin = dept admin)
+		await service.addDepartmentMember(dept.id, adm.id, o.id);
+		const t = await service.createTask({ title: 'ok', groupChatId: -1001 }, adm.id);
+		expect(t.rootKind).toBe('department');
+		expect(t.createdBy).toBe(adm.id);
+	});
+});

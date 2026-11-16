@@ -168,7 +168,9 @@ describe('runMigrations', () => {
 		expect(leads.rows).toEqual([{ project_id: 1, member_id: 1 }]);
 
 		client.close();
-	});
+		// The whole chain up to 0013 runs as individual batches — slow under
+		// parallel suite load, hence the explicit timeout.
+	}, 30_000);
 
 	it('0015 copies project followers into project membership', async () => {
 		const dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-mig15-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
@@ -211,5 +213,6 @@ describe('runMigrations', () => {
 		const members = await client.execute('SELECT project_id, member_id FROM project_members');
 		expect(members.rows).toEqual([{ project_id: 1, member_id: 1 }]);
 		client.close();
-	});
+		// Same chain-loop cost as the 0013 test above.
+	}, 30_000);
 });

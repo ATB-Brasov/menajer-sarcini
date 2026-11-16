@@ -54,6 +54,8 @@ import type {
 	Task,
 	TaskDetail,
 	TaskKind,
+	TaskRootKind,
+	ChatLinkKind,
 	TaskListItem,
 	TaskStatus,
 	TaskImportance,
@@ -232,6 +234,8 @@ function toGroup(row: typeof groups.$inferSelect): Group {
 		title: row.title,
 		department: row.department,
 		defaultTags: row.defaultTags,
+		linkKind: row.linkKind,
+		linkId: row.linkId,
 		defaultProjectId: row.defaultProjectId,
 		createdAt: toDate(row.createdAt).toISOString()
 	};
@@ -773,21 +777,46 @@ export class TaskService {
 					.filter(Boolean);
 		}
 		let projectId = input.projectId ?? null;
-		// Subtasks inherit the parent's project — keeps the root=project ⟺
-		// projectId invariant intact for the work breakdown.
+		// Root resolution (Robotyaga §5): explicit project > parent's root >
+		// the chat's level link (§10) > the chat's legacy default project.
+		let rootKind: TaskRootKind = projectId !== null ? 'project' : 'global';
+		let rootId: number | null = projectId;
+
 		if (projectId === null && input.parentId != null) {
+			// Subtasks inherit the parent's root exactly — keeps the
+			// root=project ⟺ projectId invariant intact for the breakdown.
 			const [parent] = await this.db
-				.select({ p: tasks.projectId })
+				.select({ kind: tasks.rootKind, id: tasks.rootId, p: tasks.projectId })
 				.from(tasks)
 				.where(eq(tasks.id, input.parentId));
-			projectId = parent?.p ?? null;
-		}
-		if (projectId === null && input.groupChatId != null) {
+			if (parent) {
+				rootKind = parent.kind;
+				rootId = parent.id;
+				projectId = parent.p;
+			}
+		} else if (projectId === null && input.groupChatId != null) {
 			const group = await this.getGroupByChatId(input.groupChatId);
-			// Archived defaults are skipped, not rejected — creation keeps working.
-			if (group?.defaultProjectId != null) {
+			if (group?.linkKind === 'department') {
+				// A dept-bound chat roots its tasks there — exactly one root,
+				// so no project default applies on top.
+				rootKind = 'department';
+				rootId = group.linkId;
+			} else if (group?.linkKind === 'project') {
+				// Project-bound chat: its project is the default. Archived
+				// projects are skipped, not rejected — creation keeps working.
+				const project = group.linkId ? await this.getProject(group.linkId) : null;
+				if (project?.status === 'active') {
+					projectId = project.id;
+					rootKind = 'project';
+					rootId = project.id;
+				}
+			} else if (group?.defaultProjectId != null) {
 				const project = await this.getProject(group.defaultProjectId);
-				if (project?.status === 'active') projectId = group.defaultProjectId;
+				if (project?.status === 'active') {
+					projectId = group.defaultProjectId;
+					rootKind = 'project';
+					rootId = project.id;
+				}
 			}
 		}
 
@@ -797,12 +826,9 @@ export class TaskService {
 		if (actorId !== undefined) {
 			const actor = await this.loadActorContext(actorId);
 			if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
-			const project = projectId !== null ? await this.loadProjectRef(projectId) : undefined;
-			const root = {
-				kind: projectId !== null ? ('project' as const) : ('global' as const),
-				id: projectId
-			};
-			if (!canCreateAt(actor, root, project))
+			const project =
+				rootKind === 'project' && rootId !== null ? await this.loadProjectRef(rootId) : undefined;
+			if (!canCreateAt(actor, { kind: rootKind, id: rootId }, project))
 				throw new ServiceError('forbidden', 'Nu ai dreptul să creezi sarcini la acest nivel');
 		}
 
@@ -820,11 +846,10 @@ export class TaskService {
 				deadline: input.deadline ?? null,
 				parentId: input.parentId ?? null,
 				projectId: projectId,
-				// Root level tracks the project scope (Robotyaga §5) — until
-				// department roots get their creation UI, global is the only
-				// other possibility. Author recorded from day one.
-				rootKind: projectId !== null ? 'project' : 'global',
-				rootId: projectId,
+				// Root level resolved above (explicit > parent > chat link);
+				// author recorded from day one.
+				rootKind: rootKind,
+				rootId: rootId,
 				createdBy: actorId ?? null,
 				neededAssignees: input.neededAssignees ?? null,
 				requiresApproval: input.requiresApproval ?? false,
@@ -2240,15 +2265,48 @@ export class TaskService {
 			department?: string | null;
 			defaultTags?: string | null;
 			defaultProjectId?: number | null;
+			linkKind?: ChatLinkKind;
+			linkId?: number | null;
 		}
 	): Promise<Group> {
 		if (patch.defaultProjectId != null) await this.assertDefaultProject(patch.defaultProjectId);
+
+		// Level binding (§10): resolve and validate the target first —
+		// org keeps the single-organisation id, dept/project must exist
+		// (and projects must be active — archived ones take no new tasks).
+		let link: { kind: ChatLinkKind; id: number } | null = null;
+		if (patch.linkKind !== undefined) {
+			if (patch.linkKind === 'org') {
+				link = { kind: 'org', id: 1 };
+			} else if (patch.linkKind === 'department') {
+				if (patch.linkId == null)
+					throw new ServiceError('department_not_found', 'Alege un departament');
+				const [dept] = await this.db
+					.select({ id: departments.id })
+					.from(departments)
+					.where(eq(departments.id, patch.linkId));
+				if (!dept)
+					throw new ServiceError('department_not_found', `Departamentul ${patch.linkId} nu există`);
+				link = { kind: 'department', id: dept.id };
+			} else {
+				if (patch.linkId == null) throw new ServiceError('project_not_found', 'Alege un proiect');
+				const project = await this.getProject(patch.linkId);
+				if (!project)
+					throw new ServiceError('project_not_found', `Proiectul ${patch.linkId} nu există`);
+				if (project.status !== 'active')
+					throw new ServiceError('project_archived', 'Proiectul e arhivat și nu poate fi legat');
+				link = { kind: 'project', id: project.id };
+			}
+		}
+
 		const [row] = await this.db
 			.update(groups)
 			.set({
 				department: patch.department === undefined ? undefined : patch.department,
 				defaultTags: patch.defaultTags === undefined ? undefined : patch.defaultTags,
-				defaultProjectId: patch.defaultProjectId === undefined ? undefined : patch.defaultProjectId
+				defaultProjectId: patch.defaultProjectId === undefined ? undefined : patch.defaultProjectId,
+				linkKind: link === null ? undefined : link.kind,
+				linkId: link === null ? undefined : link.id
 			})
 			.where(eq(groups.id, id))
 			.returning();

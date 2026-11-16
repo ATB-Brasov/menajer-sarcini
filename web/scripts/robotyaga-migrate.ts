@@ -93,8 +93,9 @@ async function audit(client: Client, report: Report): Promise<void> {
 		client,
 		`SELECT count(*) AS n FROM tasks
 		 WHERE (root_kind = 'project' AND (root_id IS NULL OR root_id != project_id))
+		    OR (root_kind = 'department' AND (root_id IS NULL OR project_id IS NOT NULL))
 		    OR (root_kind NOT IN (${taskRootKinds.map(() => '?').join(',')}))
-		    OR (root_kind != 'project' AND root_id IS NOT NULL)`,
+		    OR (root_kind = 'global' AND root_id IS NOT NULL)`,
 		taskRootKinds
 	);
 	if (badRoot > 0) violate(report, `tasks: ${badRoot} row(s) with inconsistent root level`);

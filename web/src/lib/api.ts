@@ -10,6 +10,7 @@ import {
 	type DashboardSummary,
 	type Group,
 	type Department,
+	type ChatLinkKind,
 	type Note,
 	type PointsEvent,
 	type Project,
@@ -195,6 +196,8 @@ export const api = {
 			department?: string | null;
 			defaultTags?: string | null;
 			defaultProjectId?: number | null;
+			linkKind?: ChatLinkKind;
+			linkId?: number | null;
 		}
 	) =>
 		request<Group>(`/api/groups/${id}`, {
@@ -318,6 +321,7 @@ export {
 	formatDate,
 	type Group,
 	type Department,
+	type ChatLinkKind,
 	type ChatMemberProfile,
 	type DashboardSummary
 };

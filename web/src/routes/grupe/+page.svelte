@@ -2,7 +2,7 @@
 	import { resolve } from '$app/paths';
 	import { invalidateAll } from '$app/navigation';
 	import { onMount } from 'svelte';
-	import { api, isAdmin, type Group } from '$lib/api';
+	import { api, isAdmin, type Group, type Department } from '$lib/api';
 	import type { ProjectSummary } from '$lib/types';
 	import { haptic } from '$lib/telegram';
 
@@ -15,13 +15,19 @@
 
 	const canManage = $derived(me !== null && isAdmin(me.role));
 
-	// Active projects for the "default project" picker in the edit form.
+	// Active projects + departments for the pickers in the edit form.
 	let projects = $state<ProjectSummary[]>([]);
+	let departments = $state<Department[]>([]);
 	onMount(async () => {
 		try {
 			projects = (await api.listProjects()).filter((p) => p.status === 'active');
 		} catch {
 			projects = [];
+		}
+		try {
+			departments = await api.listDepartments();
+		} catch {
+			departments = [];
 		}
 	});
 
@@ -30,11 +36,14 @@
 	let editDepartment = $state('');
 	let editTags = $state('');
 	let editProjectId = $state('');
+	// Level binding (§10) as "kind:id" — "org:1" = organisation (default).
+	let editLink = $state('org:1');
 
 	function startEdit(g: Group) {
 		editDepartment = g.department ?? '';
 		editTags = g.defaultTags ?? '';
 		editProjectId = g.defaultProjectId !== null ? String(g.defaultProjectId) : '';
+		editLink = `${g.linkKind}:${g.linkId}`;
 		editingId = g.id;
 	}
 
@@ -43,16 +52,22 @@
 		error = null;
 		try {
 			const currentProject = g.defaultProjectId !== null ? String(g.defaultProjectId) : '';
+			const currentLink = `${g.linkKind}:${g.linkId}`;
+			const [linkKind, linkIdStr] = editLink.split(':') as [Group['linkKind'], string];
 			await api.updateGroup(g.id, {
 				department: editDepartment.trim() || null,
 				defaultTags: editTags.trim() || null,
-				// Unchanged project → don't resend (an archived one would be rejected).
+				// Unchanged values aren't resent (an archived project link or
+				// default would be rejected on unrelated edits).
 				defaultProjectId:
 					editProjectId === currentProject
 						? undefined
 						: editProjectId
 							? Number(editProjectId)
-							: null
+							: null,
+				...(editLink === currentLink
+					? {}
+					: { linkKind, linkId: linkKind === 'org' ? null : Number(linkIdStr) })
 			});
 			haptic('success');
 			editingId = null;
@@ -63,6 +78,17 @@
 		} finally {
 			busy = false;
 		}
+	}
+
+	/** Human label of a group's level binding (hidden for plain org chats). */
+	function linkLabel(g: Group): string | null {
+		if (g.linkKind === 'org') return null;
+		if (g.linkKind === 'department') {
+			const d = departments.find((x) => x.id === g.linkId);
+			return `legat la: «${d?.name ?? `#${g.linkId}`}»`;
+		}
+		const p = projects.find((x) => x.id === g.linkId);
+		return `legat la: «${p?.title ?? `#${g.linkId}`}»`;
 	}
 
 	// --- admin: register a group manually ---
@@ -165,7 +191,7 @@
 					>
 				</button>
 
-				{#if g.department || g.defaultTags || g.defaultProjectId !== null}
+				{#if g.department || g.defaultTags || g.defaultProjectId !== null || linkLabel(g)}
 					<div class="text-hint pt-1 text-xs">
 						{#if g.department}departament: {g.department}{/if}
 						{#if g.department && g.defaultTags}
@@ -178,11 +204,35 @@
 						{#if g.defaultProjectId !== null}
 							proiect: «{g.defaultProjectTitle ?? `#${g.defaultProjectId}`}»
 						{/if}
+						{#if (g.department || g.defaultTags || g.defaultProjectId !== null) && linkLabel(g)}
+							·
+						{/if}
+						{#if linkLabel(g)}{linkLabel(g)}{/if}
 					</div>
 				{/if}
 
 				{#if editingId === g.id}
 					<div class="flex flex-col gap-2 pt-2">
+						<label class="text-hint text-xs">
+							Nivel legat (Robotyaga §10)
+							<select bind:value={editLink}>
+								<option value="org:1">Organizație (implicit)</option>
+								{#each departments as d (d.id)}
+									<option value="department:{d.id}">Departament: {d.name}</option>
+								{/each}
+								{#each projects as p (p.id)}
+									<option value="project:{p.id}">Proiect: {p.title}</option>
+								{/each}
+								<!-- Keep a linked-but-now-unlisted target selectable (archived/removed). -->
+								{#if editLink.startsWith('department:') && !departments.some((d) => `department:${d.id}` === editLink)}
+									<option value={editLink}>Departament: #{editLink.split(':')[1]} (dispărut)</option
+									>
+								{/if}
+								{#if editLink.startsWith('project:') && !projects.some((p) => `project:${p.id}` === editLink)}
+									<option value={editLink}>Proiect: #{editLink.split(':')[1]} (arhivat)</option>
+								{/if}
+							</select>
+						</label>
 						<input
 							type="text"
 							placeholder="Departament"
@@ -195,25 +245,28 @@
 							bind:value={editTags}
 							maxlength={500}
 						/>
-						<label class="text-hint text-xs">
-							Proiect implicit (opțional)
-							<select bind:value={editProjectId}>
-								<option value="">— fără proiect —</option>
-								{#each projects as p (p.id)}
-									<option value={String(p.id)}>{p.title}</option>
-								{/each}
-								<!-- Keep the current value selectable even if it got archived. -->
-								{#if editProjectId && !projects.some((p) => String(p.id) === editProjectId)}
-									<option value={editProjectId}>
-										{editingId !== null
-											? (groups.find((x) => x.id === editingId)?.defaultProjectTitle ??
-												`#${editProjectId}`)
-											: `#${editProjectId}`}
-										(arhivat)
-									</option>
-								{/if}
-							</select>
-						</label>
+						<!-- Inert unless the chat is bound to the organisation. -->
+						{#if editLink.startsWith('org:')}
+							<label class="text-hint text-xs">
+								Proiect implicit (opțional)
+								<select bind:value={editProjectId}>
+									<option value="">— fără proiect —</option>
+									{#each projects as p (p.id)}
+										<option value={String(p.id)}>{p.title}</option>
+									{/each}
+									<!-- Keep the current value selectable even if it got archived. -->
+									{#if editProjectId && !projects.some((p) => String(p.id) === editProjectId)}
+										<option value={editProjectId}>
+											{editingId !== null
+												? (groups.find((x) => x.id === editingId)?.defaultProjectTitle ??
+													`#${editProjectId}`)
+												: `#${editProjectId}`}
+											(arhivat)
+										</option>
+									{/if}
+								</select>
+							</label>
+						{/if}
 						<div class="flex gap-2">
 							<button
 								type="button"

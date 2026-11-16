@@ -28,7 +28,8 @@ const shots = [
 	['task-working', '/tasks/2'],
 	['task-idle', '/tasks/3'],
 	['voluntari', '/voluntari'],
-	['departamente', '/departamente']
+	['departamente', '/departamente'],
+	['grupe', '/grupe']
 ];
 
 for (const [name, path] of shots) {

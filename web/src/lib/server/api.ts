@@ -99,11 +99,21 @@ const groupSchema = z.object({
 	title: z.string().trim().min(1).max(200).optional()
 });
 
-const groupPatchSchema = z.object({
-	department: z.string().trim().max(200).nullable().optional(),
-	defaultTags: z.string().trim().max(500).nullable().optional(),
-	defaultProjectId: z.number().int().positive().nullable().optional()
-});
+const groupPatchSchema = z
+	.object({
+		department: z.string().trim().max(200).nullable().optional(),
+		defaultTags: z.string().trim().max(500).nullable().optional(),
+		defaultProjectId: z.number().int().positive().nullable().optional(),
+		linkKind: z.enum(['org', 'department', 'project']).optional(),
+		linkId: z.number().int().positive().nullable().optional()
+	})
+	.refine(
+		(p) =>
+			p.linkKind === undefined ||
+			p.linkKind === 'org' ||
+			(typeof p.linkId === 'number' && p.linkId > 0),
+		{ message: 'Pentru departament/proiect alege și ținta legăturii' }
+	);
 
 const projectSchema = z.object({
 	title: z.string().trim().min(1).max(200),

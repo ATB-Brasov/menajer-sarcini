@@ -416,12 +416,21 @@ export interface AppNotification {
 }
 
 /** A registered Telegram group with per-group defaults (department, tags). */
+/**
+ * What a Telegram chat is bound to (Robotyaga §10): organisation (the
+ * default), department, or project. Mirrors `chatLinkKinds` in the schema.
+ */
+export type ChatLinkKind = 'org' | 'department' | 'project';
+
 export interface Group {
 	id: number;
 	chatId: number;
 	title: string | null;
 	department: string | null;
 	defaultTags: string | null;
+	/** Level binding (§10); `linkId` is the org/department/project id. */
+	linkKind: ChatLinkKind;
+	linkId: number;
 	/** Tasks created in this chat land in this project unless one is picked. */
 	defaultProjectId: number | null;
 	createdAt: string;
