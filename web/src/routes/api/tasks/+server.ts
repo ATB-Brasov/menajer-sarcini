@@ -17,7 +17,7 @@ export const POST: RequestHandler = async ({ request, locals }) =>
 			{
 				title: body.title,
 				description: body.description,
-				urgency: body.urgency,
+				importance: body.importance,
 				kind: body.kind,
 				startDate: body.startDate,
 				deadline: body.deadline,

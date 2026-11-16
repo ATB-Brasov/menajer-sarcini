@@ -4,11 +4,12 @@
 	import { onMount } from 'svelte';
 	import { api, isAdmin } from '$lib/api';
 	import {
-		URGENCY_BASE,
+		IMPORTANCE_BASE,
+		IMPORTANCE_LABELS,
 		type ProjectSummary,
+		type TaskImportance,
 		type TaskKind,
-		type TaskListItem,
-		type TaskUrgency
+		type TaskListItem
 	} from '$lib/types';
 	import { haptic } from '$lib/telegram';
 
@@ -27,7 +28,7 @@
 	let editTitle = $state('');
 	let editDescription = $state('');
 	let editKind = $state<TaskKind>('task');
-	let editUrgency = $state<TaskUrgency>('normal');
+	let editImportance = $state<TaskImportance>('normal');
 	let editBonus = $state(0);
 	let editStartDate = $state('');
 	let editDeadline = $state('');
@@ -47,8 +48,8 @@
 			editTitle = task.title;
 			editDescription = task.description ?? '';
 			editKind = task.kind;
-			editUrgency = task.urgency;
-			editBonus = Math.max(0, task.points - URGENCY_BASE[task.urgency]);
+			editImportance = task.importance;
+			editBonus = Math.max(0, task.points - IMPORTANCE_BASE[task.importance]);
 			editStartDate = toLocalInput(task.startDate);
 			editDeadline = toLocalInput(task.deadline);
 			editNeeded = task.neededAssignees === null ? '' : String(task.neededAssignees);
@@ -94,7 +95,7 @@
 				title: editTitle.trim(),
 				description: editDescription.trim() || null,
 				kind: editKind,
-				urgency: editUrgency,
+				importance: editImportance,
 				bonus: editBonus,
 				startDate: toIso(editStartDate),
 				deadline: toIso(editDeadline),
@@ -164,17 +165,14 @@
 			</button>
 		</div>
 
-		<div class="flex gap-2">
-			{#each ['low', 'normal', 'high'] as u (u)}
-				<button
-					type="button"
-					class="chip flex-1 {editUrgency === u ? 'chip-active' : ''}"
-					onclick={() => (editUrgency = u as TaskUrgency)}
-				>
-					{u === 'low' ? 'Scăzută' : u === 'normal' ? 'Normală' : 'Urgentă'}
-				</button>
-			{/each}
-		</div>
+		<label class="text-hint flex flex-col gap-1 text-sm">
+			Importanță
+			<select class="text-base" bind:value={editImportance}>
+				{#each Object.keys(IMPORTANCE_LABELS) as level (level)}
+					<option value={level}>{IMPORTANCE_LABELS[level as TaskImportance]}</option>
+				{/each}
+			</select>
+		</label>
 
 		<label class="text-hint flex flex-col gap-1 text-sm">
 			{editKind === 'event' ? 'Începe (ora evenimentului)' : 'Start (opțional)'}
@@ -186,18 +184,18 @@
 		</label>
 
 		<label class="text-hint flex items-center justify-between gap-2 text-sm">
-			Bonus (multiplu de 5)
+			Bonus (puncte)
 			<input
 				class="w-20 text-base"
 				type="number"
 				min={0}
 				max={1000}
-				step={5}
+				step={1}
 				bind:value={editBonus}
 			/>
 		</label>
 		<label class="text-hint flex items-center justify-between gap-2 text-sm">
-			Câți responsabili (gol = nelimitat)
+			Nr. participanți (gol = nelimitat)
 			<input class="w-20 text-base" type="number" min={1} max={50} bind:value={editNeeded} />
 		</label>
 		<label class="flex items-center justify-between gap-2 text-sm">
@@ -229,7 +227,9 @@
 			</label>
 		{/if}
 
-		<p class="text-hint text-xs">Valoare: {URGENCY_BASE[editUrgency] + (editBonus || 0)} puncte</p>
+		<p class="text-hint text-xs">
+			Valoare: {IMPORTANCE_BASE[editImportance] + (editBonus || 0)} puncte
+		</p>
 		{#if error}
 			<p class="text-danger">{error}</p>
 		{/if}

@@ -7,16 +7,27 @@ export const STATUS_LABELS: Record<TaskStatus, string> = {
 	finished: 'Terminat'
 };
 
-export type TaskUrgency = 'low' | 'normal' | 'high';
+/**
+ * How much a task/event matters (see the long-form doc on
+ * `taskImportances` in the schema): Recomandat / Necesar / Prioritar / Urgent.
+ * `normal` is the legacy spelling of the default level (Necesar).
+ */
+export type TaskImportance = 'recommended' | 'normal' | 'priority' | 'urgent';
 
-export const URGENCY_LABELS: Record<TaskUrgency, string> = {
-	low: 'Scăzută',
-	normal: 'Normală',
-	high: 'Urgentă'
+export const IMPORTANCE_LABELS: Record<TaskImportance, string> = {
+	recommended: 'Recomandat',
+	normal: 'Necesar',
+	priority: 'Prioritar',
+	urgent: 'Urgent'
 };
 
-/** Deterministic points base per urgency (see PLAN.md §2.6). */
-export const URGENCY_BASE: Record<TaskUrgency, number> = { low: 5, normal: 10, high: 20 };
+/** Deterministic points base per importance (see PLAN.md §2.6). */
+export const IMPORTANCE_BASE: Record<TaskImportance, number> = {
+	recommended: 5,
+	normal: 10,
+	priority: 15,
+	urgent: 20
+};
 
 /** Bonus for finishing a deadline-bound deliverable early. */
 export const EARLY_BONUS = 5;
@@ -97,7 +108,7 @@ export interface Task {
 	status: TaskStatus;
 	/** Stored worth (base + bonus); overwritten with the final award at finish. */
 	points: number;
-	urgency: TaskUrgency;
+	importance: TaskImportance;
 	kind: TaskKind;
 	/** Planned start (deliverable) or scheduled time (event). */
 	startDate: string | null;
@@ -128,7 +139,7 @@ export interface Task {
 }
 
 /** The worth of a task before finishing: base + manual bonus. */
-export function taskWorth(t: Pick<Task, 'urgency' | 'points'>): number {
+export function taskWorth(t: Pick<Task, 'importance' | 'points'>): number {
 	return t.points;
 }
 
@@ -150,7 +161,7 @@ export function telegramContextLink(
 
 /** Final award if finished now: worth + early bonus (deliverables only). */
 export function taskAward(
-	t: Pick<Task, 'urgency' | 'points' | 'kind' | 'deadline'>,
+	t: Pick<Task, 'importance' | 'points' | 'kind' | 'deadline'>,
 	finishedAt: Date = new Date()
 ): number {
 	const early =
@@ -188,8 +199,8 @@ export interface TaskDetail extends TaskListItem {
 
 /** Human-readable points breakdown, e.g. for the task page. */
 export function pointsBreakdown(t: TaskListItem, finishedAt?: string | null): string {
-	const parts = [`${URGENCY_BASE[t.urgency]} bază`];
-	const bonus = t.points - URGENCY_BASE[t.urgency];
+	const parts = [`${IMPORTANCE_BASE[t.importance]} bază`];
+	const bonus = t.points - IMPORTANCE_BASE[t.importance];
 	if (bonus > 0) parts.push(`${bonus} bonus`);
 	const early =
 		t.kind === 'task' && t.deadline && finishedAt && new Date(t.deadline) > new Date(finishedAt)
@@ -199,14 +210,14 @@ export function pointsBreakdown(t: TaskListItem, finishedAt?: string | null): st
 	return parts.join(' + ');
 }
 
-export type TaskSortKey = 'relevance' | 'id' | 'time' | 'urgency' | 'points';
+export type TaskSortKey = 'relevance' | 'id' | 'time' | 'importance' | 'points';
 
 /** Sort modes offered by the task list control. */
 export const TASK_SORT_OPTIONS: { id: TaskSortKey; label: string }[] = [
 	{ id: 'relevance', label: 'Relevanță' },
 	{ id: 'id', label: 'Id' },
 	{ id: 'time', label: 'Dată' },
-	{ id: 'urgency', label: 'Urgență' },
+	{ id: 'importance', label: 'Importanță' },
 	{ id: 'points', label: 'Puncte' }
 ];
 
@@ -215,19 +226,24 @@ export type SortDirection = 'asc' | 'desc';
 
 /**
  * Default direction per explicit sort key: ids and dates grow upward,
- * while points and urgency show their biggest/most-urgent value first.
+ * while points and importance show their biggest/most-important value first.
  */
 export const SORT_DEFAULT_DIR: Record<Exclude<TaskSortKey, 'relevance'>, SortDirection> = {
 	id: 'asc',
 	time: 'asc',
-	urgency: 'desc',
+	importance: 'desc',
 	points: 'desc'
 };
 
-/** Urgency filter state: one of the three urgencies, or all of them. */
-export type UrgencyFilter = TaskUrgency | 'all';
+/** Importance filter state: one of the four importances, or all of them. */
+export type ImportanceFilter = TaskImportance | 'all';
 
-const URGENCY_RANK: Record<TaskUrgency, number> = { low: 0, normal: 1, high: 2 };
+const IMPORTANCE_RANK: Record<TaskImportance, number> = {
+	recommended: 0,
+	normal: 1,
+	priority: 2,
+	urgent: 3
+};
 
 /** Soonest of startDate/deadline in ms, or null when the task has neither. */
 function soonestTimeMs(t: Task): number | null {
@@ -238,11 +254,12 @@ function soonestTimeMs(t: Task): number | null {
 }
 
 /**
- * Stable comparator for task lists. Default ('relevance') pushes urgent
- * tasks first, then the ones with the nearest start/deadline; ties by id.
+ * Stable comparator for task lists. Default ('relevance') pushes the most
+ * important tasks first, then the ones with the nearest start/deadline; ties
+ * by id.
  *
  * 'asc' is the literal direction per key (ids/dates increasing, points and
- * urgency rank increasing); 'desc' reverses it. Undated tasks always sort
+ * importance rank increasing); 'desc' reverses it. Undated tasks always sort
  * last for 'time', regardless of direction.
  */
 export function compareTasks(
@@ -253,7 +270,9 @@ export function compareTasks(
 ): number {
 	if (key === 'relevance') {
 		return (
-			URGENCY_RANK[b.urgency] - URGENCY_RANK[a.urgency] || compareTasks(a, b, 'time') || a.id - b.id
+			IMPORTANCE_RANK[b.importance] - IMPORTANCE_RANK[a.importance] ||
+			compareTasks(a, b, 'time') ||
+			a.id - b.id
 		);
 	}
 	if (key === 'time') {
@@ -274,8 +293,8 @@ export function compareTasks(
 		case 'points':
 			primary = a.points - b.points;
 			break;
-		case 'urgency':
-			primary = URGENCY_RANK[a.urgency] - URGENCY_RANK[b.urgency];
+		case 'importance':
+			primary = IMPORTANCE_RANK[a.importance] - IMPORTANCE_RANK[b.importance];
 			break;
 		default:
 			primary = a.id - b.id;

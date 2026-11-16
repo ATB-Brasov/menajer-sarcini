@@ -23,8 +23,8 @@ describe('TaskService', () => {
 		expect(task.id).toBeGreaterThan(0);
 		expect(task.title).toBe('Cumpărături');
 		expect(task.status).toBe('idle');
-		expect(task.points).toBe(10); // normal urgency base
-		expect(task.urgency).toBe('normal');
+		expect(task.points).toBe(10); // normal importance base
+		expect(task.importance).toBe('normal');
 		expect(task.kind).toBe('task');
 		expect(task.assigneeId).toBeNull();
 	});
@@ -708,20 +708,20 @@ describe('task model v2 — points formula', () => {
 		service = new TaskService(drizzle(client, { schema }));
 	});
 
-	it('bases worth on urgency plus bonus', async () => {
-		const low = await service.createTask({ title: 'l', urgency: 'low' });
+	it('bases worth on importance plus bonus', async () => {
+		const low = await service.createTask({ title: 'l', importance: 'recommended' });
 		const normal = await service.createTask({ title: 'n' });
-		const high = await service.createTask({ title: 'h', urgency: 'high', bonus: 10 });
+		const high = await service.createTask({ title: 'h', importance: 'urgent', bonus: 10 });
 		expect(low.points).toBe(5);
 		expect(normal.points).toBe(10);
 		expect(high.points).toBe(30);
 	});
 
-	it('rejects bonuses that are not multiples of 5', async () => {
-		await expect(service.createTask({ title: 'x', bonus: 3 })).rejects.toMatchObject({
-			code: 'invalid_points'
-		} satisfies Partial<ServiceError>);
-		await expect(service.createTask({ title: 'x', bonus: -5 })).rejects.toMatchObject({
+	it('accepts any non-negative integer bonus, rejecting negatives', async () => {
+		// the multiple-of-5 constraint applied only to the predefined base
+		const odd = await service.createTask({ title: 'x', bonus: 3 });
+		expect(odd.points).toBe(13); // normal importance base 10 + 3
+		await expect(service.createTask({ title: 'y', bonus: -5 })).rejects.toMatchObject({
 			code: 'invalid_points'
 		} satisfies Partial<ServiceError>);
 	});
@@ -961,12 +961,12 @@ describe('task model v2 — dependencies & subtasks', () => {
 		const buyer = await service.upsertVolunteer({ telegramId: 43, firstName: 'Radu' });
 		const workshop = await service.createTask({
 			title: 'organizează atelierul',
-			urgency: 'high'
+			importance: 'urgent'
 		});
 		const snacks = await service.createTask({
 			title: 'cumpără gustările',
 			parentId: workshop.id,
-			urgency: 'low'
+			importance: 'recommended'
 		});
 
 		await service.claimTask(snacks.id, buyer.id);
@@ -975,7 +975,7 @@ describe('task model v2 — dependencies & subtasks', () => {
 		expect(await service.getPoints(buyer.id)).toBe(5);
 		// …and the organizer earned nothing from the child finishing
 		expect(await service.getPoints(organizer.id)).toBe(0);
-		// the parent's worth is its own urgency base, untouched by children
+		// the parent's worth is its own importance base, untouched by children
 		const listed = await service.listTasks();
 		expect(listed.find((t) => t.id === workshop.id)?.points).toBe(20);
 	});

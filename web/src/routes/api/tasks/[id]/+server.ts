@@ -21,7 +21,7 @@ export const PATCH: RequestHandler = async ({ params, request, locals }) =>
 		const fieldEdits = {
 			title: body.title,
 			description: body.description,
-			urgency: body.urgency,
+			importance: body.importance,
 			kind: body.kind,
 			startDate: body.startDate,
 			deadline: body.deadline,

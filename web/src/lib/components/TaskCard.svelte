@@ -2,7 +2,7 @@
 	import { resolve } from '$app/paths';
 	import {
 		STATUS_LABELS,
-		URGENCY_LABELS,
+		IMPORTANCE_LABELS,
 		formatShortDate,
 		telegramContextLink,
 		type TaskListItem
@@ -127,9 +127,9 @@
 	{/if}
 
 	<div class="text-hint flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-		{#if task.urgency !== 'normal'}
-			<span class={task.urgency === 'high' ? 'text-danger' : ''}>
-				{URGENCY_LABELS[task.urgency]}
+		{#if task.importance !== 'normal'}
+			<span class={task.importance === 'urgent' ? 'text-danger' : ''}>
+				{IMPORTANCE_LABELS[task.importance]}
 			</span>
 		{/if}
 		{#if task.assigneeNames.length > 0}
@@ -198,7 +198,10 @@
 	{#if canClaim || canRaiseHand || canFinish}
 		<div class="flex justify-end">
 			{#if canClaim}
-				<button class="btn-small" disabled={busy} onclick={() => act(onaccept)}>Accept</button>
+				<!-- Events recruit participants, not responsibles -->
+				<button class="btn-small" disabled={busy} onclick={() => act(onaccept)}>
+					{task.kind === 'event' ? 'Particip' : 'Accept'}
+				</button>
 			{:else if canRaiseHand}
 				<button class="btn-small" disabled={busy || offered} onclick={() => act(onhand!)}>
 					{offered ? 'Ofertă trimisă' : 'Mă ofer'}

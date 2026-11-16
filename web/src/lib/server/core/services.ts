@@ -35,13 +35,13 @@ import type {
 	TaskKind,
 	TaskListItem,
 	TaskStatus,
-	TaskUrgency,
+	TaskImportance,
 	Volunteer
 } from '$lib/types';
 import {
 	EARLY_BONUS,
 	TRASH_RETENTION_MS,
-	URGENCY_BASE,
+	IMPORTANCE_BASE,
 	isAdmin as isAdminRole,
 	volunteerName
 } from '$lib/types';
@@ -108,7 +108,7 @@ function toTask(row: typeof tasks.$inferSelect): Task {
 		description: row.description,
 		status: row.status,
 		points: row.points,
-		urgency: row.urgency,
+		importance: row.importance,
 		kind: row.kind,
 		startDate: toNullableDate(row.startDate),
 		assigneeId: row.assigneeId,
@@ -127,9 +127,9 @@ function toTask(row: typeof tasks.$inferSelect): Task {
 	};
 }
 
-/** Deterministic worth: base(urgency) + manual bonus. */
-export function computeWorth(urgency: TaskUrgency, bonus: number): number {
-	return URGENCY_BASE[urgency] + bonus;
+/** Deterministic worth: base(importance) + manual bonus. */
+export function computeWorth(importance: TaskImportance, bonus: number): number {
+	return IMPORTANCE_BASE[importance] + bonus;
 }
 
 /** Input for task creation/edition (admin-facing). */
@@ -139,7 +139,7 @@ export interface TaskInput {
 	groupChatId?: number | null;
 	/** Telegram message id the task originates from (bot-created tasks). */
 	sourceMessageId?: number | null;
-	urgency?: TaskUrgency;
+	importance?: TaskImportance;
 	kind?: TaskKind;
 	startDate?: string | null;
 	deadline?: string | null;
@@ -147,7 +147,7 @@ export interface TaskInput {
 	projectId?: number | null;
 	neededAssignees?: number | null;
 	requiresApproval?: boolean;
-	/** Admin bonus on top of the urgency base; ≥ 0, multiple of 5. */
+	/** Admin bonus on top of the importance base; ≥ 0, any integer. */
 	bonus?: number;
 	tags?: string[] | null;
 	/** Admin preassignment (also used for project preassign). */
@@ -158,7 +158,7 @@ export interface TaskInput {
 export interface TaskPatch {
 	title?: string;
 	description?: string | null;
-	urgency?: TaskUrgency;
+	importance?: TaskImportance;
 	kind?: TaskKind;
 	startDate?: string | null;
 	deadline?: string | null;
@@ -612,10 +612,11 @@ export class TaskService {
 
 	// --- tasks ---
 
-	/** Validates the admin bonus: ≥ 0 and a multiple of 5. */
+	/** Validates the admin bonus: any non-negative integer (the multiple-of-5
+	 * constraint only ever applied to the predefined base points). */
 	private assertBonus(bonus: number): void {
-		if (!Number.isInteger(bonus) || bonus < 0 || bonus % 5 !== 0)
-			throw new ServiceError('invalid_points', 'Bonusul trebuie să fie multiplu de 5, minim 0');
+		if (!Number.isInteger(bonus) || bonus < 0)
+			throw new ServiceError('invalid_points', 'Bonusul trebuie să fie un număr întreg minim 0');
 	}
 
 	/** Replaces the assignee set of a task (admin preassignment). */
@@ -693,7 +694,7 @@ export class TaskService {
 					.filter(Boolean);
 		}
 
-		const points = computeWorth(input.urgency ?? 'normal', bonus);
+		const points = computeWorth(input.importance ?? 'normal', bonus);
 		const [row] = await this.db
 			.insert(tasks)
 			.values({
@@ -701,7 +702,7 @@ export class TaskService {
 				description: input.description ?? null,
 				groupChatId: input.groupChatId ?? null,
 				sourceMessageId: input.sourceMessageId ?? null,
-				urgency: input.urgency ?? 'normal',
+				importance: input.importance ?? 'normal',
 				kind: input.kind ?? 'task',
 				startDate: input.startDate ?? null,
 				deadline: input.deadline ?? null,
@@ -735,9 +736,9 @@ export class TaskService {
 			.where(and(eq(tasks.id, id), isNull(tasks.deletedAt)));
 		if (!existing) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
 
-		const bonus = patch.bonus ?? existing.points - URGENCY_BASE[existing.urgency];
+		const bonus = patch.bonus ?? existing.points - IMPORTANCE_BASE[existing.importance];
 		if (patch.bonus !== undefined) this.assertBonus(patch.bonus);
-		const urgency = patch.urgency ?? existing.urgency;
+		const importance = patch.importance ?? existing.importance;
 
 		if (patch.parentId !== undefined && patch.parentId !== null)
 			await this.assertSubtaskDepth(id, patch.parentId);
@@ -747,7 +748,7 @@ export class TaskService {
 			.set({
 				title: patch.title,
 				description: patch.description,
-				urgency,
+				importance,
 				kind: patch.kind,
 				startDate: patch.startDate,
 				deadline: patch.deadline,
@@ -761,8 +762,8 @@ export class TaskService {
 						: patch.tags && patch.tags.length > 0
 							? patch.tags.join(',')
 							: null,
-				// Worth is always base(urgency) + bonus; never a hierarchy term.
-				points: computeWorth(urgency, bonus)
+				// Worth is always base(importance) + bonus; never a hierarchy term.
+				points: computeWorth(importance, bonus)
 			})
 			.where(eq(tasks.id, id))
 			.returning();

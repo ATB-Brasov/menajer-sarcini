@@ -69,7 +69,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 export interface CreateTaskInput {
 	title: string;
 	description?: string | null;
-	urgency?: 'low' | 'normal' | 'high';
+	importance?: 'recommended' | 'normal' | 'priority' | 'urgent';
 	kind?: 'task' | 'event';
 	startDate?: string | null;
 	deadline?: string | null;

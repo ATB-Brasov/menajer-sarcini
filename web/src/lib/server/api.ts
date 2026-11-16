@@ -8,7 +8,7 @@ import type { Volunteer } from '$lib/types';
 const createSchema = z.object({
 	title: z.string().trim().min(1).max(200),
 	description: z.string().trim().max(4000).optional(),
-	urgency: z.enum(['low', 'normal', 'high']).optional(),
+	importance: z.enum(['recommended', 'normal', 'priority', 'urgent']).optional(),
 	kind: z.enum(['task', 'event']).optional(),
 	startDate: z.string().datetime({ offset: true }).nullable().optional(),
 	deadline: z.string().datetime({ offset: true }).nullable().optional(),
@@ -25,7 +25,7 @@ const taskPatchSchema = z.object({
 	title: z.string().trim().min(1).max(200).optional(),
 	description: z.string().trim().max(4000).nullable().optional(),
 	status: z.enum(['idle', 'working', 'canceled', 'finished']).optional(),
-	urgency: z.enum(['low', 'normal', 'high']).optional(),
+	importance: z.enum(['recommended', 'normal', 'priority', 'urgent']).optional(),
 	kind: z.enum(['task', 'event']).optional(),
 	startDate: z.string().datetime({ offset: true }).nullable().optional(),
 	deadline: z.string().datetime({ offset: true }).nullable().optional(),

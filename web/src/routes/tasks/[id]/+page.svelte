@@ -6,7 +6,7 @@
 	import {
 		KIND_LABELS,
 		TRASH_RETENTION_LABEL,
-		URGENCY_LABELS,
+		IMPORTANCE_LABELS,
 		formatDateTime,
 		pointsBreakdown,
 		type TaskListItem
@@ -220,15 +220,16 @@
 	let subsOpen = $state(false);
 	let subsBootstrapped = $state(false);
 	let showBlockerPicker = $state(false);
+	let subFormOpen = $state(false);
 	let subInput = $state<HTMLInputElement | null>(null);
 	let blockerSelect = $state<HTMLSelectElement | null>(null);
 
-	// Open the panel by default when it has content or the admin can add to
-	// it. Runs once per mount (navigation recreates the component).
+	// Open the panel by default when it has content. Runs once per mount
+	// (navigation recreates the component).
 	$effect(() => {
 		if (!subsBootstrapped && task) {
 			subsBootstrapped = true;
-			if (task.subtasks.length > 0 || task.blockedBy.length > 0 || canEdit) subsOpen = true;
+			if (task.subtasks.length > 0 || task.blockedBy.length > 0) subsOpen = true;
 		}
 	});
 
@@ -242,33 +243,33 @@
 
 	async function openSubtaskForm() {
 		menuOpen = false;
+		subFormOpen = true;
 		subsOpen = true;
 		await tick();
 		subInput?.focus();
 	}
 
 	// The relations panel (subtasks + blockers) only exists when there's
-	// something to see or to manage.
+	// something to see, or an admin is adding the first entry from the menu.
 	const showRelations = $derived(
 		task
-			? task.subtaskTotal > 0 ||
-					task.blockedBy.length > 0 ||
-					blockerCandidates.length > 0 ||
-					canEdit
+			? task.subtaskTotal > 0 || task.blockedBy.length > 0 || showBlockerPicker || subFormOpen
 			: false
 	);
 
-	// Compact metadata chips under the title.
-	const assigneeText = $derived.by(() => {
-		if (!task) return '';
-		if (task.assigneeIds.length > 0) {
-			const list = task.assigneeIds.map((id) => displayName(id)).join(', ');
-			return task.neededAssignees !== null
-				? `${list} (${task.assigneeIds.length}/${task.neededAssignees})`
-				: list;
+	// The people roster (responsibles for tasks, participants for events) as
+	// its own collapsible section, like the chat-member rosters — pills would
+	// cram the page once several people are involved.
+	let peopleOpen = $state(true);
+	let peopleBootstrapped = $state(false);
+	$effect(() => {
+		if (!peopleBootstrapped && task) {
+			peopleBootstrapped = true;
+			// Start collapsed when nobody has joined yet.
+			peopleOpen = task.assigneeIds.length > 0;
 		}
-		return task.neededAssignees !== null ? `${task.neededAssignees} locuri` : '';
 	});
+	const peopleTitle = $derived(task?.kind === 'event' ? 'Participanți' : 'Responsabili');
 
 	const overdue = $derived(
 		task?.deadline != null &&
@@ -349,9 +350,9 @@
 						? 'badge-canceled'
 						: ''}">{STATUS_LABELS[task.status]}</span
 		>
-		{#if task.urgency !== 'normal'}
-			<span class="meta {task.urgency === 'high' ? 'meta-danger' : ''}">
-				{URGENCY_LABELS[task.urgency]}
+		{#if task.importance !== 'normal'}
+			<span class="meta {task.importance === 'urgent' ? 'meta-danger' : ''}">
+				{IMPORTANCE_LABELS[task.importance]}
 			</span>
 		{/if}
 		{#if task.kind === 'event'}
@@ -377,25 +378,6 @@
 					{task.projectTitle}
 				</span>
 			</a>
-		{/if}
-		{#if assigneeText}
-			<span class="meta">
-				<svg
-					class="h-3.5 w-3.5 shrink-0"
-					viewBox="0 0 24 24"
-					fill="none"
-					stroke="currentColor"
-					stroke-width="1.5"
-					stroke-linecap="round"
-					stroke-linejoin="round"
-					aria-hidden="true"
-				>
-					<path
-						d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z"
-					/>
-				</svg>
-				{assigneeText}
-			</span>
 		{/if}
 		<span class="meta" title={pointsBreakdown(task, task.finishedAt)}>{task.points} puncte</span>
 		{#if task.startDate}
@@ -467,6 +449,35 @@
 		</p>
 	{/if}
 
+	<!--
+		People (responsibles for tasks, participants for events) live in their
+		own collapsible section, like the chat-member rosters — pills would
+		cram the page once several people are involved.
+	-->
+	{#if task.assigneeIds.length > 0 || task.neededAssignees !== null}
+		<details class="panel mb-4" bind:open={peopleOpen}>
+			<summary class="panel-summary">
+				<span>{peopleTitle}</span>
+				{#if task.neededAssignees !== null}
+					<span class="meta">{task.assigneeIds.length}/{task.neededAssignees}</span>
+				{:else if task.assigneeIds.length > 0}
+					<span class="meta">{task.assigneeIds.length}</span>
+				{/if}
+			</summary>
+			<ul class="pt-3">
+				{#each task.assigneeIds as id (id)}
+					<li class="py-0.5 text-sm">{displayName(id)}</li>
+				{:else}
+					<li class="text-hint text-sm">
+						Nimeni încă{task.neededAssignees !== null
+							? ` · ${task.neededAssignees} locuri disponibile`
+							: ''}
+					</li>
+				{/each}
+			</ul>
+		</details>
+	{/if}
+
 	{#if error}
 		<p class="text-danger pb-2">{error}</p>
 	{/if}
@@ -481,7 +492,10 @@
 			{#if !isAssignee && !canEdit && task.requiresApproval}
 				<button class="w-full py-3" onclick={raiseHand} disabled={busy}>Mă ofer</button>
 			{:else if !isAssignee}
-				<button class="w-full py-3" onclick={claim} disabled={busy}>Acceptă sarcina</button>
+				<!-- Events recruit participants, not responsibles -->
+				<button class="w-full py-3" onclick={claim} disabled={busy}>
+					{task.kind === 'event' ? 'Particip' : 'Acceptă sarcina'}
+				</button>
 			{/if}
 			{#if isAssigneeOrAdmin}
 				<button

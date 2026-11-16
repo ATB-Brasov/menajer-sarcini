@@ -11,7 +11,7 @@
 		SORT_DEFAULT_DIR,
 		type SortDirection,
 		type TaskSortKey,
-		type UrgencyFilter
+		type ImportanceFilter
 	} from '$lib/types';
 
 	let { data } = $props();
@@ -31,7 +31,7 @@
 	let showFinished = $state(false);
 	let sort = $state<TaskSortKey>('relevance');
 	let sortDir = $state<SortDirection>(SORT_DEFAULT_DIR.id);
-	let urgency = $state<UrgencyFilter>('all');
+	let importance = $state<ImportanceFilter>('all');
 
 	function onsort(key: TaskSortKey) {
 		sort = key;
@@ -69,7 +69,7 @@
 			? myActive
 			: (() => {
 					const filtered =
-						urgency === 'all' ? available : available.filter((t) => t.urgency === urgency);
+						importance === 'all' ? available : available.filter((t) => t.importance === importance);
 					return [...filtered].sort((a, b) => compareTasks(a, b, sort, sortDir));
 				})()
 	);
@@ -150,10 +150,10 @@
 	<TaskListControls
 		{sort}
 		{sortDir}
-		{urgency}
+		{importance}
 		onsort={(k) => onsort(k)}
 		ondir={(d) => (sortDir = d)}
-		onurgency={(u) => (urgency = u)}
+		onimportance={(u) => (importance = u)}
 	/>
 	{#if listTasks.length === 0}
 		<p class="text-hint pt-4 text-center text-sm">

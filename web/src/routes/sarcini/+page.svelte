@@ -9,7 +9,7 @@
 		SORT_DEFAULT_DIR,
 		type SortDirection,
 		type TaskSortKey,
-		type UrgencyFilter
+		type ImportanceFilter
 	} from '$lib/types';
 
 	let { data } = $props();
@@ -39,7 +39,7 @@
 	let tag = $state<string | null>(null);
 	let sort = $state<TaskSortKey>('relevance');
 	let sortDir = $state<SortDirection>(SORT_DEFAULT_DIR.id);
-	let urgency = $state<UrgencyFilter>('all');
+	let importance = $state<ImportanceFilter>('all');
 
 	function onsort(key: TaskSortKey) {
 		sort = key;
@@ -74,8 +74,9 @@
 			}
 		})();
 		const byTag = activeTag === null ? base : base.filter((t) => t.tags.includes(activeTag));
-		const byUrgency = urgency === 'all' ? byTag : byTag.filter((t) => t.urgency === urgency);
-		return [...byUrgency].sort((a, b) => compareTasks(a, b, sort, sortDir));
+		const byImportance =
+			importance === 'all' ? byTag : byTag.filter((t) => t.importance === importance);
+		return [...byImportance].sort((a, b) => compareTasks(a, b, sort, sortDir));
 	});
 	const offered = $derived((taskId: number) => candidateTaskIds.includes(taskId));
 
@@ -145,10 +146,10 @@
 <TaskListControls
 	{sort}
 	{sortDir}
-	{urgency}
+	{importance}
 	onsort={(k) => onsort(k)}
 	ondir={(d) => (sortDir = d)}
-	onurgency={(v) => (urgency = v)}
+	onimportance={(v) => (importance = v)}
 />
 
 {#if error}

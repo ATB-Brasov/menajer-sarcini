@@ -12,8 +12,24 @@ import {
 export const volunteerRoles = ['owner', 'admin', 'volunteer'] as const;
 export type VolunteerRole = (typeof volunteerRoles)[number];
 
-export const taskUrgencies = ['low', 'normal', 'high'] as const;
-export type TaskUrgency = (typeof taskUrgencies)[number];
+export const taskImportances = ['recommended', 'normal', 'priority', 'urgent'] as const;
+export type TaskImportance = (typeof taskImportances)[number];
+
+/**
+ * How much a task or event matters, independent of any deadline (deadlines
+ * carry the time pressure; importance ranks items that share one):
+ * - `recommended` (Recomandat): the least important — worth doing if someone
+ *   is interested.
+ * - `normal` (Necesar): the default — the task is needed; if you are
+ *   available, accept.
+ * - `priority` (Prioritar): prefer this over `normal` items when choosing
+ *   what to take.
+ * - `urgent` (Urgent): the extreme case — consider dropping less important
+ *   work to finish this one. For events, admins use it at their discretion.
+ *
+ * Note: the internal value for the default level stays `normal` (legacy
+ * spelling) so the DB column default remains valid across the rename.
+ */
 
 export const taskKinds = ['task', 'event'] as const;
 export type TaskKind = (typeof taskKinds)[number];
@@ -73,7 +89,9 @@ export const tasks = sqliteTable(
 		// (used as description) or the creation command itself. Lets members
 		// jump back to the surrounding discussion.
 		sourceMessageId: integer('source_message_id'),
-		urgency: text('urgency', { enum: taskUrgencies }).notNull().default('normal'),
+		// How much the task matters (see taskImportances); deadlines carry the
+		// time pressure, importance ranks items that share one.
+		importance: text('importance', { enum: taskImportances }).notNull().default('normal'),
 		// 'task' = deliverable (deadline semantics), 'event' = appointment
 		// (startDate is the scheduled time; no early bonus).
 		kind: text('kind', { enum: taskKinds }).notNull().default('task'),

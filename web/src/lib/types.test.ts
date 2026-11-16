@@ -7,7 +7,7 @@ function makeTask(partial: Partial<Task> & { id: number }): Task {
 		description: null,
 		status: 'idle',
 		points: 10,
-		urgency: 'normal',
+		importance: 'normal',
 		kind: 'task',
 		startDate: null,
 		assigneeId: null,
@@ -37,18 +37,18 @@ describe('compareTasks', () => {
 		expect(compareTasks(b, a, 'id', 'desc')).toBeGreaterThan(0);
 	});
 
-	it('urgency desc pushes high-urgency tasks first', () => {
-		const high = makeTask({ id: 1, urgency: 'high' });
-		const low = makeTask({ id: 2, urgency: 'low' });
-		expect(compareTasks(high, low, 'urgency', 'desc')).toBeLessThan(0);
-		expect(compareTasks(low, high, 'urgency', 'desc')).toBeGreaterThan(0);
+	it('importance desc pushes high-importance tasks first', () => {
+		const high = makeTask({ id: 1, importance: 'urgent' });
+		const low = makeTask({ id: 2, importance: 'recommended' });
+		expect(compareTasks(high, low, 'importance', 'desc')).toBeLessThan(0);
+		expect(compareTasks(low, high, 'importance', 'desc')).toBeGreaterThan(0);
 	});
 
-	it('urgency asc pushes low-urgency tasks first', () => {
-		const high = makeTask({ id: 1, urgency: 'high' });
-		const low = makeTask({ id: 2, urgency: 'low' });
-		expect(compareTasks(high, low, 'urgency', 'asc')).toBeGreaterThan(0);
-		expect(compareTasks(low, high, 'urgency', 'asc')).toBeLessThan(0);
+	it('importance asc pushes low-importance tasks first', () => {
+		const high = makeTask({ id: 1, importance: 'urgent' });
+		const low = makeTask({ id: 2, importance: 'recommended' });
+		expect(compareTasks(high, low, 'importance', 'asc')).toBeGreaterThan(0);
+		expect(compareTasks(low, high, 'importance', 'asc')).toBeLessThan(0);
 	});
 
 	it('points desc sorts by most points first', () => {
@@ -102,24 +102,32 @@ describe('compareTasks', () => {
 		expect(compareTasks(undated, dated, 'time', 'desc')).toBeGreaterThan(0);
 	});
 
-	it('relevance sort orders by urgency then nearest time then id', () => {
-		const highSoon = makeTask({ id: 1, urgency: 'high', deadline: '2026-03-01T00:00:00.000Z' });
+	it('relevance sort orders by importance then nearest time then id', () => {
+		const highSoon = makeTask({
+			id: 1,
+			importance: 'urgent',
+			deadline: '2026-03-01T00:00:00.000Z'
+		});
 		const normalLater = makeTask({
 			id: 2,
-			urgency: 'normal',
+			importance: 'normal',
 			deadline: '2026-09-01T00:00:00.000Z'
 		});
-		const urgencyTie = makeTask({ id: 3, urgency: 'high', deadline: '2026-12-01T00:00:00.000Z' });
+		const importanceTie = makeTask({
+			id: 3,
+			importance: 'urgent',
+			deadline: '2026-12-01T00:00:00.000Z'
+		});
 		expect(compareTasks(highSoon, normalLater, 'relevance')).toBeLessThan(0);
-		expect(compareTasks(highSoon, urgencyTie, 'relevance')).toBeLessThan(0);
+		expect(compareTasks(highSoon, importanceTie, 'relevance')).toBeLessThan(0);
 	});
 
 	it('sorts a mixed list deterministically', () => {
 		const tasks = [
-			makeTask({ id: 1, urgency: 'low' }),
-			makeTask({ id: 2, urgency: 'high', deadline: '2026-12-01T00:00:00.000Z' }),
-			makeTask({ id: 3, urgency: 'high', deadline: '2026-03-01T00:00:00.000Z' }),
-			makeTask({ id: 4, urgency: 'normal' })
+			makeTask({ id: 1, importance: 'recommended' }),
+			makeTask({ id: 2, importance: 'urgent', deadline: '2026-12-01T00:00:00.000Z' }),
+			makeTask({ id: 3, importance: 'urgent', deadline: '2026-03-01T00:00:00.000Z' }),
+			makeTask({ id: 4, importance: 'normal' })
 		];
 		const sorted = [...tasks].sort((a, b) => compareTasks(a, b, 'relevance'));
 		expect(sorted.map((t) => t.id)).toEqual([3, 2, 4, 1]);

@@ -1,34 +1,31 @@
 <script lang="ts">
 	import {
 		TASK_SORT_OPTIONS,
-		URGENCY_LABELS,
+		IMPORTANCE_LABELS,
 		type SortDirection,
+		type TaskImportance,
 		type TaskSortKey,
-		type UrgencyFilter
+		type ImportanceFilter
 	} from '$lib/types';
+
+	/** Importance levels in rank order (keys of the labels map). */
+	const IMPORTANCE_LEVELS = Object.keys(IMPORTANCE_LABELS) as TaskImportance[];
 
 	let {
 		sort,
 		sortDir,
-		urgency,
+		importance,
 		onsort,
 		ondir,
-		onurgency
+		onimportance
 	}: {
 		sort: TaskSortKey;
 		sortDir: SortDirection;
-		urgency: UrgencyFilter;
+		importance: ImportanceFilter;
 		onsort: (key: TaskSortKey) => void;
 		ondir: (dir: SortDirection) => void;
-		onurgency: (value: UrgencyFilter) => void;
+		onimportance: (value: ImportanceFilter) => void;
 	} = $props();
-
-	const URGENCY_FILTERS: { id: UrgencyFilter; label: string }[] = [
-		{ id: 'all', label: 'Toată urgența' },
-		{ id: 'low', label: URGENCY_LABELS.low },
-		{ id: 'normal', label: URGENCY_LABELS.normal },
-		{ id: 'high', label: URGENCY_LABELS.high }
-	];
 </script>
 
 <div class="flex flex-col gap-1.5">
@@ -61,15 +58,16 @@
 			</button>
 		</div>
 	{/if}
-	<div class="flex gap-2 overflow-x-auto pb-0.5">
-		{#each URGENCY_FILTERS as u (u.id)}
-			<button
-				type="button"
-				class="chip {urgency === u.id ? 'chip-active' : ''}"
-				onclick={() => onurgency(u.id)}
-			>
-				{u.label}
-			</button>
+	<!-- Importance filter: five options no longer fit as chips, so a dropdown. -->
+	<select
+		class="text-sm"
+		aria-label="Filtrează după importanță"
+		value={importance}
+		onchange={(e) => onimportance(e.currentTarget.value as ImportanceFilter)}
+	>
+		<option value="all">Toate importanțele</option>
+		{#each IMPORTANCE_LEVELS as level (level)}
+			<option value={level}>{IMPORTANCE_LABELS[level]}</option>
 		{/each}
-	</div>
+	</select>
 </div>

@@ -1,6 +1,6 @@
 import { Bot, InlineKeyboard, type Context } from 'grammy';
 import type { TaskDetail, Volunteer } from '$lib/types';
-import { ROLE_LABELS, URGENCY_LABELS, isAdmin, volunteerName } from '$lib/types';
+import { ROLE_LABELS, IMPORTANCE_LABELS, isAdmin, volunteerName } from '$lib/types';
 import type { TaskService } from '$lib/server/core/services';
 import { ServiceError } from '$lib/server/core/services';
 
@@ -14,7 +14,10 @@ function formatTask(task: TaskDetail): string {
 		? `\nComentarii:\n\n${task.notes.map((n) => `  • ${esc(n.text)}`).join('\n')}`
 		: '';
 	const assignees = task.assigneeNames.length > 0 ? task.assigneeNames.join(', ') : '—';
-	const urgency = task.urgency !== 'normal' ? `\nurgență: ${URGENCY_LABELS[task.urgency]}` : '';
+	// Participants for events, responsibles for deliverable tasks.
+	const peopleLabel = task.kind === 'event' ? 'participanți' : 'responsabili';
+	const importance =
+		task.importance !== 'normal' ? `\nimportanță: ${IMPORTANCE_LABELS[task.importance]}` : '';
 	const eventStart =
 		task.startDate && task.kind === 'event' ? `\nce se ține: ${task.startDate}` : '';
 	const blockers = task.blockedBy.length
@@ -28,7 +31,7 @@ function formatTask(task: TaskDetail): string {
 ${esc(task.title)}
 ${description}
 statut: ${task.status}
-responsabili: ${assignees}${urgency}${eventStart}${blockers}${subtasks}
+${peopleLabel}: ${assignees}${importance}${eventStart}${blockers}${subtasks}
 
 puncte: ${task.points}
 termen: ${task.deadline ?? '—'}
@@ -213,29 +216,38 @@ export function createBot(
 	};
 
 	/**
-	 * Parses /sarcina_noua flags: !urgent / !low for urgency, !eveniment for
+	 * Parses /sarcina_noua flags: importance levels (!recomandat, !necesar,
+	 * !prioritar, !urgent — legacy !low maps to !recomandat), !eveniment for
 	 * the event kind. Returns the cleaned title plus the parsed options.
 	 */
 	function parseCreateArgs(raw: string): {
 		title: string;
-		urgency: 'low' | 'normal' | 'high';
+		importance: 'recommended' | 'normal' | 'priority' | 'urgent';
 		kind: 'task' | 'event';
 	} {
+		type Importance = 'recommended' | 'normal' | 'priority' | 'urgent';
+		const FLAGS: [string, Importance][] = [
+			['!recomandat ', 'recommended'],
+			['!necesar ', 'normal'],
+			['!prioritar ', 'priority'],
+			['!urgent ', 'urgent'],
+			['!low ', 'recommended'] // legacy spelling
+		];
 		let title = raw.trim();
-		let urgency: 'low' | 'normal' | 'high' = 'normal';
+		let importance: Importance = 'normal';
 		let kind: 'task' | 'event' = 'task';
-		if (title.startsWith('!urgent ')) {
-			urgency = 'high';
-			title = title.slice('!urgent '.length);
-		} else if (title.startsWith('!low ')) {
-			urgency = 'low';
-			title = title.slice('!low '.length);
+		for (const [flag, value] of FLAGS) {
+			if (title.startsWith(flag)) {
+				importance = value;
+				title = title.slice(flag.length);
+				break;
+			}
 		}
 		if (title.startsWith('!eveniment ')) {
 			kind = 'event';
 			title = title.slice('!eveniment '.length);
 		}
-		return { title: title.trim(), urgency, kind };
+		return { title: title.trim(), importance, kind };
 	}
 
 	bot.command(['sfac', 'sarcina_noua'], async (ctx) => {
@@ -252,10 +264,10 @@ export function createBot(
 			description = repliedText.trim();
 			if (!raw) raw = deriveTitle(repliedText);
 		}
-		const { title, urgency, kind } = parseCreateArgs(raw);
+		const { title, importance, kind } = parseCreateArgs(raw);
 		if (!title) {
 			await ctx.reply(
-				'utilizare: /sarcina_noua [!urgent|!low] [!eveniment] «titlu»\n' +
+				'utilizare: /sarcina_noua [!recomandat|!necesar|!prioritar|!urgent] [!eveniment] «titlu»\n' +
 					'sau răspunde la un mesaj cu /sarcina_noua\n\n' +
 					'eroare: lipsește parametrul «titlu»'
 			);
@@ -272,7 +284,7 @@ export function createBot(
 			// creation command itself.
 			const sourceMessageId = ctx.msg?.reply_to_message?.message_id ?? ctx.msg?.message_id ?? null;
 			const task = await service.createTask(
-				{ title, description, groupChatId, sourceMessageId, urgency, kind },
+				{ title, description, groupChatId, sourceMessageId, importance, kind },
 				admin.id
 			);
 			const keyboard = editButton(task.id, ctx.chat?.type === 'private');

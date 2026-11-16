@@ -3,11 +3,12 @@
 	import { api } from '$lib/api';
 	import { haptic } from '$lib/telegram';
 	import {
-		URGENCY_BASE,
+		IMPORTANCE_BASE,
+		IMPORTANCE_LABELS,
 		type ProjectSummary,
+		type TaskImportance,
 		type TaskKind,
-		type TaskListItem,
-		type TaskUrgency
+		type TaskListItem
 	} from '$lib/types';
 
 	let { onclose, oncreated }: { onclose: () => void; oncreated: () => Promise<void> } = $props();
@@ -15,7 +16,7 @@
 	let title = $state('');
 	let description = $state('');
 	let kind = $state<TaskKind>('task');
-	let urgency = $state<TaskUrgency>('normal');
+	let importance = $state<TaskImportance>('normal');
 	let bonus = $state(0);
 	let startDate = $state('');
 	let deadline = $state('');
@@ -71,7 +72,7 @@
 				title: title.trim(),
 				description: description.trim() || undefined,
 				kind,
-				urgency,
+				importance,
 				bonus,
 				startDate: toIso(startDate),
 				deadline: toIso(deadline),
@@ -113,7 +114,25 @@
 		class="bg-tg-section relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-2xl p-4 pb-8"
 	>
 		<div class="bg-tg-separator mx-auto mb-3 h-1 w-10 rounded-full"></div>
-		<h2 class="mb-3 text-lg font-bold">Sarcină nouă</h2>
+		<!-- Kind tabs first: everything below (labels, fields) depends on it. -->
+		<!-- Scoped styles because the global `button` rule paints every button
+			blue and strips borders — utilities can't win against it. -->
+		<div class="border-tg-separator -mx-4 mb-3 flex border-b px-4">
+			<button
+				type="button"
+				class="tab {kind === 'task' ? 'active' : ''}"
+				onclick={() => (kind = 'task')}
+			>
+				Sarcină
+			</button>
+			<button
+				type="button"
+				class="tab {kind === 'event' ? 'active' : ''}"
+				onclick={() => (kind = 'event')}
+			>
+				Eveniment
+			</button>
+		</div>
 		<form
 			class="flex flex-col gap-3"
 			onsubmit={(e) => {
@@ -134,34 +153,15 @@
 				rows={3}
 				maxlength={2000}></textarea>
 
-			<div class="flex gap-2">
-				<button
-					type="button"
-					class="chip flex-1 {kind === 'task' ? 'chip-active' : ''}"
-					onclick={() => (kind = 'task')}
-				>
-					Sarcină
-				</button>
-				<button
-					type="button"
-					class="chip flex-1 {kind === 'event' ? 'chip-active' : ''}"
-					onclick={() => (kind = 'event')}
-				>
-					Eveniment
-				</button>
-			</div>
-
-			<div class="flex gap-2">
-				{#each ['low', 'normal', 'high'] as u (u)}
-					<button
-						type="button"
-						class="chip flex-1 {urgency === u ? 'chip-active' : ''}"
-						onclick={() => (urgency = u as TaskUrgency)}
-					>
-						{u === 'low' ? 'Scăzută' : u === 'normal' ? 'Normală' : 'Urgentă'}
-					</button>
-				{/each}
-			</div>
+			<label class="text-hint flex flex-col gap-1 text-sm">
+				Importanță
+				<select bind:value={importance}>
+					<option value="recommended">{IMPORTANCE_LABELS.recommended}</option>
+					<option value="normal">{IMPORTANCE_LABELS.normal}</option>
+					<option value="priority">{IMPORTANCE_LABELS.priority}</option>
+					<option value="urgent">{IMPORTANCE_LABELS.urgent}</option>
+				</select>
+			</label>
 
 			<label class="text-hint flex flex-col gap-1 text-sm">
 				{kind === 'event' ? 'Începe (ora evenimentului)' : 'Start (opțional)'}
@@ -173,11 +173,11 @@
 			</label>
 
 			<label class="text-hint flex items-center justify-between gap-2 text-sm">
-				Bonus (multiplu de 5)
-				<input class="w-20" type="number" min={0} max={1000} step={5} bind:value={bonus} />
+				Bonus (puncte)
+				<input class="w-20" type="number" min={0} max={1000} step={1} bind:value={bonus} />
 			</label>
 			<label class="text-hint flex items-center justify-between gap-2 text-sm">
-				Câți responsabili (gol = nelimitat)
+				Nr. participanți (gol = nelimitat)
 				<input class="w-20" type="number" min={1} max={50} bind:value={needsCount} />
 			</label>
 			<label class="flex items-center justify-between gap-2 text-sm">
@@ -210,7 +210,7 @@
 			{/if}
 
 			<p class="text-hint text-xs">
-				Valoare: {URGENCY_BASE[urgency] + (bonus || 0)} puncte
+				Valoare: {IMPORTANCE_BASE[importance] + (bonus || 0)} puncte
 			</p>
 			{#if error}
 				<p class="text-danger">{error}</p>
@@ -224,3 +224,25 @@
 		</form>
 	</div>
 </div>
+
+<style>
+	/* Underlined tabs: transparent background, active one gets the button
+		color as text and a full-width bottom border. */
+	.tab {
+		background: transparent;
+		color: var(--tg-hint);
+		border: none;
+		border-bottom: 2px solid transparent;
+		border-radius: 0;
+		padding: 0.6rem 1.1rem;
+		margin-bottom: -1px;
+		font-size: 0.875rem;
+		font-weight: 500;
+		cursor: pointer;
+	}
+
+	.tab.active {
+		color: var(--tg-button);
+		border-bottom-color: var(--tg-button);
+	}
+</style>
