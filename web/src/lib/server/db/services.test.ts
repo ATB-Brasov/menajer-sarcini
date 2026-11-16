@@ -1903,3 +1903,151 @@ describe('robotyaga visibility, gates & membership', () => {
 		} satisfies Partial<ServiceError>);
 	});
 });
+
+describe('departments — CRUD & writer rules (Robotyaga §3/§4)', () => {
+	let service: TaskService;
+	let client: ReturnType<typeof createClient>;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-dept-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	async function owner() {
+		await service.bootstrapOwner(1);
+		return (await service.getVolunteerByTelegramId(1))!;
+	}
+
+	it('creation is owner-only', async () => {
+		const o = await owner();
+		const adm = await service.upsertVolunteer({ telegramId: 77 });
+		await service.setRole(adm.id, 'administrator', o.id);
+		const m = await service.upsertVolunteer({ telegramId: 42 });
+
+		const dept = await service.createDepartment(' Dezvoltare ', o.id);
+		expect(dept.name).toBe('Dezvoltare');
+		expect(dept.memberIds).toEqual([]);
+
+		await expect(service.createDepartment('X', adm.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+		await expect(service.createDepartment('X', m.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+	});
+
+	it('settings edits go to the owner and the department own admins only', async () => {
+		const o = await owner();
+		const adm = await service.upsertVolunteer({ telegramId: 77 });
+		await service.setRole(adm.id, 'administrator', o.id);
+		const other = await service.upsertVolunteer({ telegramId: 78 });
+		await service.setRole(other.id, 'administrator', o.id);
+		const m = await service.upsertVolunteer({ telegramId: 42 });
+		const dept = await service.createDepartment('Dezvoltare', o.id);
+		await service.addDepartmentMember(dept.id, adm.id, o.id);
+
+		const renamed = await service.updateDepartment(dept.id, { name: 'Platformă' }, adm.id);
+		expect(renamed.name).toBe('Platformă');
+		await service.updateDepartment(dept.id, { name: 'Înapoi' }, o.id);
+
+		await expect(
+			service.updateDepartment(dept.id, { name: 'Hack' }, other.id)
+		).rejects.toMatchObject({ code: 'forbidden' } satisfies Partial<ServiceError>);
+		await expect(service.updateDepartment(dept.id, { name: 'Hack' }, m.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+		await expect(service.updateDepartment(9999, { name: 'X' }, o.id)).rejects.toMatchObject({
+			code: 'department_not_found'
+		} satisfies Partial<ServiceError>);
+	});
+
+	it('membership writes: owner for admins, own-dept admins for plain members (D3/§4.2)', async () => {
+		const o = await owner();
+		const adm = await service.upsertVolunteer({ telegramId: 77 });
+		await service.setRole(adm.id, 'administrator', o.id);
+		const adm2 = await service.upsertVolunteer({ telegramId: 78 });
+		await service.setRole(adm2.id, 'administrator', o.id);
+		const m1 = await service.upsertVolunteer({ telegramId: 42 });
+		const m2 = await service.upsertVolunteer({ telegramId: 43 });
+		const dept = await service.createDepartment('Dezvoltare', o.id);
+
+		// owner adds a plain member… and an administrator (dept-admin assignment)
+		await service.addDepartmentMember(dept.id, m1.id, o.id);
+		await service.addDepartmentMember(dept.id, adm.id, o.id);
+		expect((await service.listDepartments())[0].memberIds).toEqual(
+			expect.arrayContaining([m1.id, adm.id])
+		);
+
+		// the department's own admin adds another plain member
+		await service.addDepartmentMember(dept.id, m2.id, adm.id);
+
+		// …but not an administrator — that is the owner-only assignment
+		await expect(service.addDepartmentMember(dept.id, adm2.id, adm.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+		// …and cannot remove one either
+		await expect(service.removeDepartmentMember(dept.id, adm.id, adm.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+
+		// plain members never write membership
+		await expect(service.addDepartmentMember(dept.id, m2.id, m1.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+
+		// removal works for plain members (owner + own-dept admin)
+		await service.removeDepartmentMember(dept.id, m2.id, adm.id);
+		expect((await service.listDepartments())[0].memberIds).not.toContain(m2.id);
+
+		await expect(service.addDepartmentMember(9999, m1.id, o.id)).rejects.toMatchObject({
+			code: 'department_not_found'
+		} satisfies Partial<ServiceError>);
+	});
+
+	it('deletion: owner-only, refuses while in use, drops memberships', async () => {
+		const o = await owner();
+		const adm = await service.upsertVolunteer({ telegramId: 77 });
+		await service.setRole(adm.id, 'administrator', o.id);
+		const m = await service.upsertVolunteer({ telegramId: 42 });
+		const dept = await service.createDepartment('Dezvoltare', o.id);
+		await service.addDepartmentMember(dept.id, m.id, o.id);
+		const empty = await service.createDepartment('Go', o.id);
+
+		await expect(service.deleteDepartment(dept.id, adm.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+
+		// rooted tasks block deletion
+		const task = await service.createTask({ title: 't' }, o.id);
+		await client.execute(
+			`UPDATE tasks SET root_kind = 'department', root_id = ${dept.id} WHERE id = ${task.id}`
+		);
+		await expect(service.deleteDepartment(dept.id, o.id)).rejects.toMatchObject({
+			code: 'department_in_use'
+		} satisfies Partial<ServiceError>);
+		// …same for project links
+		await client.execute(
+			`UPDATE tasks SET root_kind = 'global', root_id = NULL WHERE id = ${task.id}`
+		);
+		await client.execute(
+			`INSERT INTO projects (title, created_at) VALUES ('P', '2026-01-01T00:00:00.000Z')`
+		);
+		await client.execute(
+			`INSERT INTO project_departments (project_id, department_id) VALUES (1, ${dept.id})`
+		);
+		await expect(service.deleteDepartment(dept.id, o.id)).rejects.toMatchObject({
+			code: 'department_in_use'
+		} satisfies Partial<ServiceError>);
+		await client.execute(`DELETE FROM project_departments`);
+
+		// empty department deletes fine, memberships drop with it
+		await service.deleteDepartment(empty.id, o.id);
+		await service.deleteDepartment(dept.id, o.id);
+		expect(await service.listDepartments()).toEqual([]);
+		const mCtx = (await service.loadActorContext(m.id))!;
+		expect(mCtx.departments).toEqual([]);
+	});
+});

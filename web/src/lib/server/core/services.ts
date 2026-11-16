@@ -4,6 +4,7 @@ import type { Db } from '$lib/server/db';
 import {
 	chatMembers,
 	departmentMembers,
+	departments,
 	groups,
 	notes,
 	notifications,
@@ -24,10 +25,15 @@ import {
 } from '$lib/server/db/schema';
 import {
 	canCreateAt,
+	canCreateDepartment,
 	canCreateProject,
+	canDeleteDepartment,
 	canDeleteTask,
+	canEditDepartmentSettings,
 	canEditTask,
 	canJoinProject,
+	isOwner,
+	canWriteDepartmentMembership,
 	type ActorContext,
 	type ProjectRef,
 	type TaskRef
@@ -39,6 +45,7 @@ import type {
 	AppNotification,
 	ChatMemberProfile,
 	DashboardSummary,
+	Department,
 	Group,
 	Note,
 	PointsEvent,
@@ -80,6 +87,8 @@ export class ServiceError extends Error {
 			| 'email_taken'
 			| 'already_linked'
 			| 'group_not_found'
+			| 'department_not_found'
+			| 'department_in_use'
 			| 'project_not_found'
 			| 'project_archived'
 			| 'approval_required'
@@ -1750,6 +1759,172 @@ export class TaskService {
 		const updated = toTask((await this.db.select().from(tasks).where(eq(tasks.id, taskId)))[0]);
 		if (updated.projectId) await this.notifyProjectTaskAssigned(updated, volunteerId, actorId);
 		return updated;
+	}
+
+	// --- departments (Robotyaga §3/§6) ---
+
+	async listDepartments(): Promise<Department[]> {
+		const [rows, members] = await Promise.all([
+			this.db.select().from(departments).orderBy(departments.id),
+			this.db.select().from(departmentMembers).orderBy(departmentMembers.memberId)
+		]);
+		const byDept = new Map<number, number[]>();
+		for (const m of members) {
+			const list = byDept.get(m.departmentId) ?? [];
+			list.push(m.memberId);
+			byDept.set(m.departmentId, list);
+		}
+		return rows.map((r) => ({
+			id: r.id,
+			name: r.name,
+			memberIds: byDept.get(r.id) ?? [],
+			createdAt: toDate(r.createdAt).toISOString()
+		}));
+	}
+
+	/** Owner-only (§4.3): administrators cannot create departments. */
+	async createDepartment(name: string, actorId: number): Promise<Department> {
+		const actor = await this.loadActorContext(actorId);
+		if (!actor || !canCreateDepartment(actor))
+			throw new ServiceError('forbidden', 'Doar proprietarul poate crea departamente');
+		const [row] = await this.db.insert(departments).values({ name: name.trim() }).returning();
+		return {
+			id: row.id,
+			name: row.name,
+			memberIds: [],
+			createdAt: toDate(row.createdAt).toISOString()
+		};
+	}
+
+	/** Settings edit: owner + the department's own administrators (§4.2). */
+	async updateDepartment(
+		id: number,
+		patch: { name?: string },
+		actorId: number
+	): Promise<Department> {
+		const actor = await this.loadActorContext(actorId);
+		if (!actor || !canEditDepartmentSettings(actor, id))
+			throw new ServiceError('forbidden', 'Poți edita doar setările departamentelor tale');
+		const [row] = await this.db
+			.update(departments)
+			.set({ name: patch.name === undefined ? undefined : patch.name?.trim() })
+			.where(eq(departments.id, id))
+			.returning();
+		if (!row) throw new ServiceError('department_not_found', `Departamentul ${id} nu există`);
+		return this.hydrateDepartment(row);
+	}
+
+	/**
+	 * Owner-only (§4.3). Refuses while tasks are rooted here or a project is
+	 * linked — the spec fixes deletion rights but not cascades, so nothing
+	 * orphaned may be destroyed; memberships drop with the department.
+	 */
+	async deleteDepartment(id: number, actorId: number): Promise<void> {
+		const actor = await this.loadActorContext(actorId);
+		if (!actor || !canDeleteDepartment(actor))
+			throw new ServiceError('forbidden', 'Doar proprietarul poate șterge departamente');
+		const [dept] = await this.db.select().from(departments).where(eq(departments.id, id));
+		if (!dept) throw new ServiceError('department_not_found', `Departamentul ${id} nu există`);
+
+		const [rooted, linked] = await Promise.all([
+			this.db
+				.select({ n: sql<number>`count(*)` })
+				.from(tasks)
+				.where(and(eq(tasks.rootKind, 'department'), eq(tasks.rootId, id))),
+			this.db
+				.select({ n: sql<number>`count(*)` })
+				.from(projectDepartments)
+				.where(eq(projectDepartments.departmentId, id))
+		]);
+		if (rooted[0].n > 0)
+			throw new ServiceError(
+				'department_in_use',
+				'Departamentul are sarcini rădăcinate în el — mută-le mai întâi pe alt nivel'
+			);
+		if (linked[0].n > 0)
+			throw new ServiceError(
+				'department_in_use',
+				'Departamentul e legat de proiecte (dezleagă-le mai întâi)'
+			);
+
+		await this.db.transaction(async (tx) => {
+			await tx.delete(departmentMembers).where(eq(departmentMembers.departmentId, id));
+			await tx.delete(departments).where(eq(departments.id, id));
+		});
+	}
+
+	/**
+	 * Adds a member (§4.2 + D3): the owner may add anyone; a department's
+	 * own administrators may add plain members — but adding an
+	 * administrator-role member *is* the department-administrator
+	 * assignment, which stays owner-only.
+	 */
+	async addDepartmentMember(
+		deptId: number,
+		memberId: number,
+		actorId: number
+	): Promise<Department> {
+		await this.assertCanWriteMembership(deptId, memberId, actorId);
+		await this.db
+			.insert(departmentMembers)
+			.values({ departmentId: deptId, memberId })
+			.onConflictDoNothing();
+		const [row] = await this.db.select().from(departments).where(eq(departments.id, deptId));
+		return this.hydrateDepartment(row);
+	}
+
+	async removeDepartmentMember(
+		deptId: number,
+		memberId: number,
+		actorId: number
+	): Promise<Department> {
+		await this.assertCanWriteMembership(deptId, memberId, actorId);
+		await this.db
+			.delete(departmentMembers)
+			.where(
+				and(eq(departmentMembers.departmentId, deptId), eq(departmentMembers.memberId, memberId))
+			);
+		const [row] = await this.db.select().from(departments).where(eq(departments.id, deptId));
+		return this.hydrateDepartment(row);
+	}
+
+	/** Shared rules for add/remove membership writes. */
+	private async assertCanWriteMembership(
+		deptId: number,
+		memberId: number,
+		actorId: number
+	): Promise<void> {
+		const [dept] = await this.db.select().from(departments).where(eq(departments.id, deptId));
+		if (!dept) throw new ServiceError('department_not_found', `Departamentul ${deptId} nu există`);
+		const target = await this.getVolunteer(memberId);
+		if (!target) throw new ServiceError('volunteer_not_found', `Voluntarul ${memberId} nu există`);
+
+		const actor = await this.loadActorContext(actorId);
+		if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+		// Administrator-role targets: adding/removing them IS the
+		// department-administrator assignment — owner-only (§4.2).
+		if (!isOwner(actor) && (target.role === 'owner' || target.role === 'administrator')) {
+			throw new ServiceError(
+				'forbidden',
+				'Doar proprietarul poate adăuga sau scoate administratori din departamente'
+			);
+		}
+		if (!canWriteDepartmentMembership(actor, deptId))
+			throw new ServiceError('forbidden', 'Poți modifica membrii doar la departamentele tale');
+	}
+
+	private async hydrateDepartment(row: typeof departments.$inferSelect): Promise<Department> {
+		const members = await this.db
+			.select({ memberId: departmentMembers.memberId })
+			.from(departmentMembers)
+			.where(eq(departmentMembers.departmentId, row.id))
+			.orderBy(departmentMembers.memberId);
+		return {
+			id: row.id,
+			name: row.name,
+			memberIds: members.map((m) => m.memberId),
+			createdAt: toDate(row.createdAt).toISOString()
+		};
 	}
 
 	// --- reminders & scheduled flips ---

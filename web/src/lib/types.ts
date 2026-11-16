@@ -427,6 +427,19 @@ export interface Group {
 	createdAt: string;
 }
 
+/**
+ * A durable team (Robotyaga §3/§6): the first level of task filtering and
+ * ownership. Membership rows double as department-administration for
+ * administrator-role members (glossary + decision D3).
+ */
+export interface Department {
+	id: number;
+	name: string;
+	/** Member ids from department_members (owner + admins included). */
+	memberIds: number[];
+	createdAt: string;
+}
+
 /** Cached roster entry: a Telegram user who interacted in a registered group. */
 export interface ChatMemberProfile {
 	chatId: number;

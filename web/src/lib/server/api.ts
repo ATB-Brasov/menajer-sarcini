@@ -116,6 +116,18 @@ const projectPatchSchema = z.object({
 	status: z.enum(['active', 'archived']).optional()
 });
 
+const departmentSchema = z.object({
+	name: z.string().trim().min(1).max(100)
+});
+
+const departmentPatchSchema = z.object({
+	name: z.string().trim().min(1).max(100).optional()
+});
+
+const memberRefSchema = z.object({
+	volunteerId: z.number().int().positive()
+});
+
 const depSchema = z.object({
 	blockedById: z.number().int().positive()
 });
@@ -132,6 +144,8 @@ const ERROR_STATUS: Record<ServiceError['code'], number> = {
 	task_not_found: 404,
 	volunteer_not_found: 404,
 	group_not_found: 404,
+	department_not_found: 404,
+	department_in_use: 409,
 	project_not_found: 404,
 	project_archived: 409,
 	not_assignee: 403,
@@ -210,6 +224,9 @@ export {
 	groupPatchSchema,
 	projectSchema,
 	projectPatchSchema,
+	departmentSchema,
+	departmentPatchSchema,
+	memberRefSchema,
 	depSchema,
 	promoteSchema
 };

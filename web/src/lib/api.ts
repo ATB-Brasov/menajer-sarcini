@@ -9,6 +9,7 @@ import {
 	type ChatMemberProfile,
 	type DashboardSummary,
 	type Group,
+	type Department,
 	type Note,
 	type PointsEvent,
 	type Project,
@@ -203,6 +204,31 @@ export const api = {
 
 	groupMembers: (id: number) => request<ChatMemberProfile[]>(`/api/groups/${id}`),
 
+	listDepartments: () => request<Department[]>('/api/departments'),
+
+	createDepartment: (name: string) =>
+		request<Department>('/api/departments', { method: 'POST', body: JSON.stringify({ name }) }),
+
+	updateDepartment: (id: number, patch: { name?: string }) =>
+		request<Department>(`/api/departments/${id}`, {
+			method: 'PATCH',
+			body: JSON.stringify(patch)
+		}),
+
+	deleteDepartment: (id: number) =>
+		request<{ ok: boolean }>(`/api/departments/${id}`, { method: 'DELETE' }),
+
+	addDepartmentMember: (id: number, volunteerId: number) =>
+		request<Department>(`/api/departments/${id}/members`, {
+			method: 'PUT',
+			body: JSON.stringify({ volunteerId })
+		}),
+
+	removeDepartmentMember: (id: number, volunteerId: number) =>
+		request<Department>(`/api/departments/${id}/members/${volunteerId}`, {
+			method: 'DELETE'
+		}),
+
 	listProjects: () => request<ProjectSummary[]>('/api/projects'),
 
 	createProject: (input: { title: string; description?: string }) =>
@@ -291,6 +317,7 @@ export {
 	isAdmin,
 	formatDate,
 	type Group,
+	type Department,
 	type ChatMemberProfile,
 	type DashboardSummary
 };
