@@ -56,6 +56,7 @@ const d1TaskByOther: TaskRef = { rootKind: 'department', rootId: 1, createdBy: 6
 const d2TaskByOther: TaskRef = { rootKind: 'department', rootId: 2, createdBy: 6 };
 const p1TaskByOther: TaskRef = { rootKind: 'project', rootId: 1, createdBy: 6 };
 const p1TaskByMaster: TaskRef = { rootKind: 'project', rootId: 1, createdBy: 11 };
+const p2TaskByOther: TaskRef = { rootKind: 'project', rootId: 2, createdBy: 6 };
 
 describe('permission engine — §4.3 member management', () => {
 	it('role editing: owner + administrators only', () => {
@@ -116,8 +117,11 @@ describe('permission engine — projects', () => {
 		expect(canEditProject(leadOfP1, p1)).toBe(true);
 		expect(canEditProject(leadOfP2, p1)).toBe(false);
 		expect(canEditProject(stranger, p1)).toBe(false);
-		// unlinked project: only its own lead (and owner)
-		expect(canEditProject(adminOfD1, p2)).toBe(false);
+		// unlinked project (pre-department era): admins keep rights until the
+		// first department link makes D8 strict (transition decision)
+		expect(canEditProject(adminOfD1, p2)).toBe(true);
+		expect(canEditProject(adminBare, p2)).toBe(true);
+		expect(canEditProject(stranger, p2)).toBe(false);
 		expect(canEditProject(leadOfP1, p2)).toBe(false);
 		expect(canEditProject(leadOfP2, p2)).toBe(true);
 	});
@@ -190,6 +194,9 @@ describe('permission engine — create/edit/delete tasks (§4.3 rows)', () => {
 		expect(canCreateAt(adminBare, { kind: 'project', id: 1 }, p1)).toBe(false);
 		expect(canCreateAt(leadOfP1, { kind: 'project', id: 2 }, p2)).toBe(false);
 		expect(canCreateAt(stranger, { kind: 'project', id: 1 }, p1)).toBe(false);
+		// unlinked-project transition applies to creation too
+		expect(canCreateAt(adminBare, { kind: 'project', id: 2 }, p2)).toBe(true);
+		expect(canCreateAt(stranger, { kind: 'project', id: 2 }, p2)).toBe(false);
 	});
 
 	it('edit global-root tasks: owner + admins; taskmasters only their own', () => {
@@ -216,10 +223,16 @@ describe('permission engine — create/edit/delete tasks (§4.3 rows)', () => {
 		expect(canEditTask(leadOfP1, p1TaskByOther)).toBe(true);
 		expect(canEditTask(adminOfD1, p1TaskByOther, p1)).toBe(true);
 		expect(canEditTask(adminBare, p1TaskByOther, p1)).toBe(false);
-		expect(canEditTask(adminOfD1, p1TaskByOther, p2)).toBe(false); // unlinked
+		expect(canEditTask(adminOfD2, p1TaskByOther, p1)).toBe(false); // linked elsewhere
 		expect(canEditTask(masterOfP1, p1TaskByMaster, p1)).toBe(true);
 		expect(canEditTask(masterOfP1, p1TaskByOther, p1)).toBe(false);
 		expect(canEditTask(memberOfD1, p1TaskByOther, p1)).toBe(false);
+		// unlinked project: every admin keeps rights (transition)
+		expect(canEditTask(adminBare, p2TaskByOther, p2)).toBe(true);
+		expect(canEditTask(adminOfD2, p2TaskByOther, p2)).toBe(true);
+		expect(canEditTask(stranger, p2TaskByOther, p2)).toBe(false);
+		// admin without the project ref loaded → no links to inspect → strict
+		expect(canEditTask(adminOfD1, p1TaskByOther)).toBe(false);
 	});
 
 	it('delete follows edit (§4.3 has no delete-only cells)', () => {

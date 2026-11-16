@@ -367,12 +367,20 @@ export interface TaskWithNotes extends Task {
 }
 
 /** A coordination layer above tasks: no deliverable, no points. */
+/**
+ * Join eligibility of a project (Robotyaga §3/§7): global = anyone may
+ * join, department = only members of its linked departments. Mirrors
+ * `projectScopes` in the DB schema.
+ */
+export type ProjectScope = 'global' | 'department';
+
 export interface Project {
 	id: number;
 	title: string;
 	description: string | null;
 	createdBy: number | null;
 	status: 'active' | 'archived';
+	scope: ProjectScope;
 	createdAt: string;
 }
 

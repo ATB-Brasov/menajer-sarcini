@@ -169,4 +169,47 @@ describe('runMigrations', () => {
 
 		client.close();
 	});
+
+	it('0015 copies project followers into project membership', async () => {
+		const dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-mig15-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		const client = createClient({ url: dbUrl });
+		const asBatch = (sql: string) =>
+			client.executeMultiple(
+				'PRAGMA foreign_keys=off;\n' +
+					sql
+						.split('--> statement-breakpoint')
+						.map((s) => s.trim())
+						.filter(Boolean)
+						.join(';\n') +
+					'\nPRAGMA foreign_keys=on;'
+			);
+
+		// The chain up to (excluding) 0015 = a live pre-membership DB.
+		const drizzleDir = new URL('../../../../drizzle/', import.meta.url);
+		for (const file of readdirSync(drizzleDir)
+			.filter((f) => f.endsWith('.sql') && f < '0015')
+			.sort())
+			await asBatch(readFileSync(new URL(file, drizzleDir), 'utf8'));
+
+		await client.execute(
+			`INSERT INTO volunteers (telegram_id, role, created_at) VALUES (42, 'member', '2026-01-01T00:00:00.000Z')`
+		);
+		await client.execute(
+			`INSERT INTO projects (title, created_at) VALUES ('Veche', '2026-01-01T00:00:00.000Z')`
+		);
+		await client.execute(
+			`INSERT INTO project_followers (project_id, volunteer_id, created_at) VALUES (1, 1, '2026-01-01T00:00:00.000Z')`
+		);
+
+		await asBatch(
+			readFileSync(
+				new URL('../../../../drizzle/0015_project_membership.sql', import.meta.url),
+				'utf8'
+			)
+		);
+
+		const members = await client.execute('SELECT project_id, member_id FROM project_members');
+		expect(members.rows).toEqual([{ project_id: 1, member_id: 1 }]);
+		client.close();
+	});
 });

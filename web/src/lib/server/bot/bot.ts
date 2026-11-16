@@ -3,6 +3,7 @@ import type { TaskDetail, Volunteer } from '$lib/types';
 import { ROLE_LABELS, IMPORTANCE_LABELS, isAdmin, volunteerName } from '$lib/types';
 import type { TaskService } from '$lib/server/core/services';
 import { ServiceError } from '$lib/server/core/services';
+import type { ActorContext } from '$lib/server/core/permissions';
 
 function esc(text: string): string {
 	return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -40,8 +41,13 @@ data început: ${task.startedAt ?? '—'}
 data sfîrșit: ${task.finishedAt ?? '—'}${notesText}`;
 }
 
-async function replyTask(ctx: Context, service: TaskService, id: number): Promise<void> {
-	const task = await service.getTask(id);
+async function replyTask(
+	ctx: Context,
+	service: TaskService,
+	id: number,
+	viewer?: ActorContext
+): Promise<void> {
+	const task = await service.getTask(id, viewer);
 	if (!task) {
 		await ctx.reply(`eroare: nu am găsit sarcina cu id-ul ${id}`);
 		return;
@@ -106,6 +112,10 @@ export function createBot(
 		if (v && !isAdmin(v.role)) await ctx.reply('Această comandă e doar pentru administratori.');
 		return v && isAdmin(v.role) ? v : null;
 	};
+
+	/** Viewer context for visibility-filtered fetches (Robotyaga §5). */
+	const viewer = async (v: Volunteer): Promise<ActorContext | undefined> =>
+		(await service.loadActorContext(v.id)) ?? undefined;
 
 	// Group roster tracking: members of registered groups are remembered so
 	// /sync can create accounts for them.
@@ -306,8 +316,9 @@ export function createBot(
 	});
 
 	bot.command(['ls', 'sarcini'], async (ctx) => {
-		if (!(await knownVolunteer(ctx))) return;
-		const tasks = await service.listTasks();
+		const v = await knownVolunteer(ctx);
+		if (!v) return;
+		const tasks = await service.listTasks(await viewer(v));
 		if (tasks.length === 0) {
 			await ctx.reply('Nu există sarcini. Adaugă una cu /sarcina_noua «titlu»');
 			return;
@@ -320,7 +331,8 @@ export function createBot(
 	});
 
 	bot.command('sarcina', async (ctx) => {
-		if (!(await knownVolunteer(ctx))) return;
+		const v = await knownVolunteer(ctx);
+		if (!v) return;
 		const id = parseId(ctx.match);
 		if (id === null) {
 			await ctx.reply(
@@ -328,7 +340,7 @@ export function createBot(
 			);
 			return;
 		}
-		await replyTask(ctx, service, id);
+		await replyTask(ctx, service, id, await viewer(v));
 	});
 
 	bot.command('anuleaza', async (ctx) => {
@@ -339,7 +351,7 @@ export function createBot(
 			await ctx.reply(USAGE_ID);
 			return;
 		}
-		const task = await service.getTask(id);
+		const task = await service.getTask(id, await viewer(v));
 		if (!task) {
 			await ctx.reply(`eroare: nu am găsit sarcina cu id-ul ${id}`);
 			return;
@@ -368,7 +380,7 @@ export function createBot(
 			await ctx.reply(USAGE_ID);
 			return;
 		}
-		const task = await service.getTask(id);
+		const task = await service.getTask(id, await viewer(admin));
 		if (!task) {
 			await ctx.reply(`eroare: nu am găsit sarcina cu id-ul ${id}`);
 			return;
@@ -393,7 +405,7 @@ export function createBot(
 			await ctx.reply(USAGE_ID);
 			return;
 		}
-		const task = await service.getTask(id);
+		const task = await service.getTask(id, await viewer(v));
 		if (!task) {
 			await ctx.reply(`eroare: nu am găsit sarcina cu id-ul ${id}`);
 			return;
@@ -441,8 +453,8 @@ export function createBot(
 				done = `Sarcina #${id} a fost reactivată.`;
 			}
 			await ctx.answerCallbackQuery({ text: done });
-			const task = await service.getTask(id);
-			if (task) await replyTask(ctx, service, task.id);
+			const task = await service.getTask(id, await viewer(v));
+			if (task) await replyTask(ctx, service, task.id, await viewer(v));
 		} catch (e) {
 			if (e instanceof ServiceError) {
 				await ctx.answerCallbackQuery({ text: e.message });
@@ -462,7 +474,7 @@ export function createBot(
 		}
 		try {
 			const task = await service.claimTask(id, v.id);
-			await ctx.reply(formatTask({ ...(await service.getTask(task.id))! }), {
+			await ctx.reply(formatTask({ ...(await service.getTask(task.id, await viewer(v)))! }), {
 				parse_mode: 'HTML'
 			});
 		} catch (e) {
@@ -676,8 +688,9 @@ export function createBot(
 
 	// /sarcina_<id> shortcut messages
 	bot.hears(/^\/sarcina_(\d+)(@\S+)?$/, async (ctx) => {
-		if (!(await knownVolunteer(ctx))) return;
-		await replyTask(ctx, service, Number(ctx.match[1]));
+		const v = await knownVolunteer(ctx);
+		if (!v) return;
+		await replyTask(ctx, service, Number(ctx.match[1]), await viewer(v));
 	});
 
 	return bot;

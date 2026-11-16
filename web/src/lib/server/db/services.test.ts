@@ -1718,3 +1718,188 @@ describe('robotyaga foundation — root level & authorship', () => {
 		expect(unrooted.rootId).toBeNull();
 	});
 });
+
+describe('robotyaga visibility, gates & membership', () => {
+	let service: TaskService;
+	let client: ReturnType<typeof createClient>;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-vis-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	async function owner() {
+		await service.bootstrapOwner(1);
+		return (await service.getVolunteerByTelegramId(1))!;
+	}
+
+	const ids = (list: { id: number }[]) => list.map((t) => t.id).sort((a, b) => a - b);
+
+	it('filters discovery by root level with the own-work safety net', async () => {
+		const admin = await owner();
+		const project = await service.createProject({ title: 'Campanie' }, admin.id);
+		const globalTask = await service.createTask({ title: 'global' }, admin.id);
+		const projectTask = await service.createTask(
+			{ title: 'în proiect', projectId: project.id },
+			admin.id
+		);
+		const m = await service.upsertVolunteer({ telegramId: 42 });
+
+		// plain member: global only
+		let seen = await service.listTasksForVolunteer(m.id);
+		expect(ids(seen.tasks)).toEqual([globalTask.id]);
+
+		// self-service join (global scope) → project tasks appear
+		await service.followProject(project.id, m.id);
+		seen = await service.listTasksForVolunteer(m.id);
+		expect(ids(seen.tasks)).toEqual([globalTask.id, projectTask.id].sort((a, b) => a - b));
+
+		// leave → project task gone again…
+		await service.unfollowProject(project.id, m.id);
+		seen = await service.listTasksForVolunteer(m.id);
+		expect(ids(seen.tasks)).toEqual([globalTask.id]);
+
+		// …unless it is their own work: admin assigns them → safety net shows it
+		await service.preassignFollower(projectTask.id, m.id, admin.id);
+		seen = await service.listTasksForVolunteer(m.id);
+		expect(ids(seen.tasks)).toEqual([globalTask.id, projectTask.id].sort((a, b) => a - b));
+
+		// the owner sees everything, no filter
+		const all = await service.listTasksForVolunteer(admin.id);
+		expect(all.tasks.length).toBe(2);
+	});
+
+	it('hides invisible tasks from getTask, claim and offer', async () => {
+		const admin = await owner();
+		const project = await service.createProject({ title: 'Campanie' }, admin.id);
+		const projectTask = await service.createTask(
+			{ title: 'secret', projectId: project.id, requiresApproval: true },
+			admin.id
+		);
+		const m = await service.upsertVolunteer({ telegramId: 42 });
+		const mCtx = (await service.loadActorContext(m.id))!;
+		const adminCtx = (await service.loadActorContext(admin.id))!;
+
+		expect(await service.getTask(projectTask.id, mCtx)).toBeNull();
+		expect(await service.getTask(projectTask.id, adminCtx)).not.toBeNull(); // owner: unfiltered
+		await expect(service.claimTask(projectTask.id, m.id)).rejects.toMatchObject({
+			code: 'task_not_found'
+		} satisfies Partial<ServiceError>);
+		await expect(service.raiseHand(projectTask.id, m.id)).rejects.toMatchObject({
+			code: 'task_not_found'
+		} satisfies Partial<ServiceError>);
+
+		// after joining, both work again
+		await service.followProject(project.id, m.id);
+		expect(await service.getTask(projectTask.id, mCtx)).not.toBeNull();
+	});
+
+	it('administrator transition: rights until the first department link (D8)', async () => {
+		const ownerV = await owner();
+		const adm = await service.upsertVolunteer({ telegramId: 77 });
+		await service.setRole(adm.id, 'administrator', ownerV.id);
+		const project = await service.createProject({ title: 'Campanie' }, ownerV.id);
+		const task = await service.createTask(
+			{ title: 'în proiect', projectId: project.id },
+			ownerV.id
+		);
+
+		// unlinked project → the admin keeps pre-department rights
+		const edited = await service.updateTask(task.id, adm.id, { title: 'editat de admin' });
+		expect(edited.title).toBe('editat de admin');
+
+		// link the project to a department the admin does not belong to
+		await client.execute(
+			`INSERT INTO departments (org_id, name, created_at) VALUES (1, 'Dezvoltare', '2026-01-01T00:00:00.000Z')`
+		);
+		const dept = (await client.execute(`SELECT id FROM departments WHERE name = 'Dezvoltare'`))
+			.rows[0];
+		const deptId = Number(dept.id);
+		await client.execute(
+			`INSERT INTO project_departments (project_id, department_id) VALUES (${project.id}, ${deptId})`
+		);
+		await expect(service.updateTask(task.id, adm.id, { title: ' blocat' })).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+
+		// membership in that department restores the in-scope admin rights
+		await client.execute(
+			`INSERT INTO department_members (department_id, member_id, created_at) VALUES (${deptId}, ${adm.id}, '2026-01-01T00:00:00.000Z')`
+		);
+		const ok = await service.updateTask(task.id, adm.id, { title: ' din nou' });
+		expect(ok.title).toBe(' din nou');
+
+		// the lead (project creator) keeps rights throughout
+		const asLead = await service.updateTask(task.id, ownerV.id, { title: ' de owner' });
+		expect(asLead.title).toBe(' de owner');
+	});
+
+	it('membership: join/leave writes project_members with eligibility gating', async () => {
+		const admin = await owner();
+		const project = await service.createProject({ title: 'Global', description: null }, admin.id);
+		const m = await service.upsertVolunteer({ telegramId: 42 });
+
+		await service.followProject(project.id, m.id);
+		let summary = await service.listProjects(m.id);
+		expect(summary.find((p) => p.id === project.id)?.following).toBe(true);
+		expect(summary.find((p) => p.id === project.id)?.followerCount).toBe(1);
+		expect((await service.listProjectFollowers(project.id)).map((v) => v.id)).toEqual([m.id]);
+
+		await service.unfollowProject(project.id, m.id);
+		summary = await service.listProjects(m.id);
+		expect(summary.find((p) => p.id === project.id)?.following).toBe(false);
+		expect(summary.find((p) => p.id === project.id)?.followerCount).toBe(0);
+
+		// department-specific: ineligible without membership, eligible with it
+		await client.execute(
+			`INSERT INTO departments (org_id, name, created_at) VALUES (1, 'Dezvoltare', '2026-01-01T00:00:00.000Z')`
+		);
+		const deptId = Number(
+			(await client.execute(`SELECT id FROM departments WHERE name = 'Dezvoltare'`)).rows[0].id
+		);
+		await client.execute(`UPDATE projects SET scope = 'department' WHERE id = ${project.id}`);
+		await client.execute(
+			`INSERT INTO project_departments (project_id, department_id) VALUES (${project.id}, ${deptId})`
+		);
+		await expect(service.followProject(project.id, m.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+		await client.execute(
+			`INSERT INTO department_members (department_id, member_id, created_at) VALUES (${deptId}, ${m.id}, '2026-01-01T00:00:00.000Z')`
+		);
+		await service.followProject(project.id, m.id); // now eligible
+		expect((await service.listProjects(m.id)).find((p) => p.id === project.id)?.following).toBe(
+			true
+		);
+	});
+
+	it('creation follows the matrix: members need scopes, leads and admins do not', async () => {
+		const ownerV = await owner();
+		const project = await service.createProject({ title: 'Campanie' }, ownerV.id);
+		const m = await service.upsertVolunteer({ telegramId: 42 });
+
+		// plain member: refused at every root
+		await expect(service.createTask({ title: 'x' }, m.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+		await expect(
+			service.createTask({ title: 'x', projectId: project.id }, m.id)
+		).rejects.toMatchObject({ code: 'forbidden' } satisfies Partial<ServiceError>);
+
+		// member granted a project scope → taskmaster for this project
+		await client.execute(
+			`INSERT INTO taskmaster_scopes (member_id, scope_kind, scope_id, created_at) VALUES (${m.id}, 'project', ${project.id}, '2026-01-01T00:00:00.000Z')`
+		);
+		const scoped = await service.createTask({ title: ' de master', projectId: project.id }, m.id);
+		expect(scoped.createdBy).toBe(m.id);
+		expect(scoped.rootKind).toBe('project');
+
+		// …but still refused at global root (no global scope)
+		await expect(service.createTask({ title: 'x' }, m.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+	});
+});

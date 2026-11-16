@@ -3,21 +3,35 @@ import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-
 import type { Db } from '$lib/server/db';
 import {
 	chatMembers,
+	departmentMembers,
 	groups,
 	notes,
 	notifications,
 	passwordResets,
 	pointsEvents,
-	projectFollowers,
+	projectDepartments,
+	projectLeads,
+	projectMembers,
 	projects,
 	sessions,
 	taskAssignees,
 	taskCandidates,
 	taskDeps,
+	taskmasterScopes,
 	tasks,
 	volunteers,
 	type VolunteerRole
 } from '$lib/server/db/schema';
+import {
+	canCreateAt,
+	canCreateProject,
+	canDeleteTask,
+	canEditTask,
+	canJoinProject,
+	type ActorContext,
+	type ProjectRef,
+	type TaskRef
+} from './permissions';
 import { generateSessionToken, hashSessionToken, SESSION_TTL_MS } from '$lib/server/session';
 import { hashPassword, verifyPassword } from '$lib/server/password';
 import { notifyGroup } from '$lib/server/group-notifier';
@@ -233,6 +247,7 @@ function toProject(row: typeof projects.$inferSelect): Project {
 		description: row.description,
 		createdBy: row.createdBy,
 		status: row.status,
+		scope: row.scope,
 		createdAt: toDate(row.createdAt).toISOString()
 	};
 }
@@ -672,13 +687,62 @@ export class TaskService {
 		}
 	}
 
-	async createTask(input: TaskInput, actorId?: number): Promise<Task> {
-		if (actorId !== undefined) {
-			const actor = await this.getVolunteer(actorId);
-			if (!actor || !isAdminRole(actor.role))
-				throw new ServiceError('forbidden', 'Doar administratorii pot crea sarcini');
-		}
+	// --- permission contexts (Robotyaga §4) ---
 
+	/** Assembles the permission-engine context for one member. */
+	async loadActorContext(volunteerId: number): Promise<ActorContext | null> {
+		const v = await this.getVolunteer(volunteerId);
+		if (!v) return null;
+		const [depts, leads, scopes] = await Promise.all([
+			this.db
+				.select({ id: departmentMembers.departmentId })
+				.from(departmentMembers)
+				.where(eq(departmentMembers.memberId, volunteerId)),
+			this.db
+				.select({ id: projectLeads.projectId })
+				.from(projectLeads)
+				.where(eq(projectLeads.memberId, volunteerId)),
+			this.db
+				.select({ kind: taskmasterScopes.scopeKind, id: taskmasterScopes.scopeId })
+				.from(taskmasterScopes)
+				.where(eq(taskmasterScopes.memberId, volunteerId))
+		]);
+		return {
+			id: v.id,
+			role: v.role,
+			departments: depts.map((d) => d.id),
+			ledProjects: leads.map((l) => l.id),
+			scopes: scopes.map((s) => ({ kind: s.kind, id: s.id }))
+		};
+	}
+
+	/** Project as the permission layer sees it (linked departments). */
+	async loadProjectRef(projectId: number): Promise<ProjectRef> {
+		const links = await this.db
+			.select({ d: projectDepartments.departmentId })
+			.from(projectDepartments)
+			.where(eq(projectDepartments.projectId, projectId));
+		return { id: projectId, departmentIds: links.map((l) => l.d) };
+	}
+
+	/** Task root + project links, the two things an edit decision reads. */
+	private async loadTaskTarget(row: typeof tasks.$inferSelect): Promise<{
+		task: TaskRef;
+		project?: ProjectRef;
+	}> {
+		const task: TaskRef = {
+			rootKind: row.rootKind,
+			rootId: row.rootId,
+			createdBy: row.createdBy
+		};
+		const project =
+			row.rootKind === 'project' && row.rootId !== null
+				? await this.loadProjectRef(row.rootId)
+				: undefined;
+		return { task, project };
+	}
+
+	async createTask(input: TaskInput, actorId?: number): Promise<Task> {
 		const bonus = input.bonus ?? 0;
 		this.assertBonus(bonus);
 		if (input.parentId != null) await this.assertSubtaskDepth(null, input.parentId);
@@ -700,6 +764,15 @@ export class TaskService {
 					.filter(Boolean);
 		}
 		let projectId = input.projectId ?? null;
+		// Subtasks inherit the parent's project — keeps the root=project ⟺
+		// projectId invariant intact for the work breakdown.
+		if (projectId === null && input.parentId != null) {
+			const [parent] = await this.db
+				.select({ p: tasks.projectId })
+				.from(tasks)
+				.where(eq(tasks.id, input.parentId));
+			projectId = parent?.p ?? null;
+		}
 		if (projectId === null && input.groupChatId != null) {
 			const group = await this.getGroupByChatId(input.groupChatId);
 			// Archived defaults are skipped, not rejected — creation keeps working.
@@ -707,6 +780,21 @@ export class TaskService {
 				const project = await this.getProject(group.defaultProjectId);
 				if (project?.status === 'active') projectId = group.defaultProjectId;
 			}
+		}
+
+		// Permission gate (§4.3): create at the resolved root — administrators,
+		// leads, linked admins, scope holders per the matrix (with the
+		// unlinked-project transition). Members without scopes are refused.
+		if (actorId !== undefined) {
+			const actor = await this.loadActorContext(actorId);
+			if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+			const project = projectId !== null ? await this.loadProjectRef(projectId) : undefined;
+			const root = {
+				kind: projectId !== null ? ('project' as const) : ('global' as const),
+				id: projectId
+			};
+			if (!canCreateAt(actor, root, project))
+				throw new ServiceError('forbidden', 'Nu ai dreptul să creezi sarcini la acest nivel');
 		}
 
 		const points = computeWorth(input.importance ?? 'normal', bonus);
@@ -747,15 +835,18 @@ export class TaskService {
 	}
 
 	async updateTask(id: number, actorId: number, patch: TaskPatch): Promise<Task> {
-		const actor = await this.getVolunteer(actorId);
-		if (!actor || !isAdminRole(actor.role))
-			throw new ServiceError('forbidden', 'Doar administratorii pot modifica sarcini');
-
 		const [existing] = await this.db
 			.select()
 			.from(tasks)
 			.where(and(eq(tasks.id, id), isNull(tasks.deletedAt)));
 		if (!existing) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
+
+		// Permission gate (§4.3): owner, in-scope admins, leads, scoped authors.
+		const actor = await this.loadActorContext(actorId);
+		if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+		const target = await this.loadTaskTarget(existing);
+		if (!canEditTask(actor, target.task, target.project))
+			throw new ServiceError('forbidden', 'Nu ai dreptul să editezi această sarcină');
 
 		const bonus = patch.bonus ?? existing.points - IMPORTANCE_BASE[existing.importance];
 		if (patch.bonus !== undefined) this.assertBonus(patch.bonus);
@@ -892,11 +983,43 @@ export class TaskService {
 		});
 	}
 
-	async listTasks(): Promise<TaskListItem[]> {
+	/**
+	 * §5/§6 discovery filter: root-level visibility plus owner supremacy and
+	 * the safety net (decided in the visibility slice) — everyone always
+	 * sees their own work: authored tasks, led projects, current assignments,
+	 * and project tasks marked global. Administrators see their departments,
+	 * linked projects — and, transitionally, projects with no links yet.
+	 */
+	private visibilityFilter(v: ActorContext): ReturnType<typeof sql> | undefined {
+		if (v.role === 'owner') return undefined; // owner sees everything
+		const me = v.id;
+		const admin = v.role === 'administrator' ? 1 : 0;
+		return sql`(${tasks.rootKind} = 'global'
+			OR ${tasks.globalVisible} = 1
+			OR (${tasks.rootKind} = 'project' AND (
+				EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = ${tasks.rootId} AND pm.member_id = ${me})
+				OR EXISTS (SELECT 1 FROM project_leads pl WHERE pl.project_id = ${tasks.rootId} AND pl.member_id = ${me})
+				OR (${admin} = 1 AND (
+					EXISTS (SELECT 1 FROM project_departments pd
+						JOIN department_members dm ON dm.department_id = pd.department_id
+						WHERE pd.project_id = ${tasks.rootId} AND dm.member_id = ${me})
+					OR NOT EXISTS (SELECT 1 FROM project_departments pd2 WHERE pd2.project_id = ${tasks.rootId})
+				))
+			))
+			OR (${tasks.rootKind} = 'department'
+				AND EXISTS (SELECT 1 FROM department_members dm2
+					WHERE dm2.department_id = ${tasks.rootId} AND dm2.member_id = ${me}))
+			OR ${tasks.createdBy} = ${me}
+			OR EXISTS (SELECT 1 FROM task_assignees ta
+				WHERE ta.task_id = ${tasks.id} AND ta.volunteer_id = ${me}))`;
+	}
+
+	async listTasks(viewer?: ActorContext): Promise<TaskListItem[]> {
+		const visible = viewer ? this.visibilityFilter(viewer) : undefined;
 		const rows = await this.db
 			.select()
 			.from(tasks)
-			.where(isNull(tasks.deletedAt))
+			.where(and(isNull(tasks.deletedAt), visible))
 			.orderBy(tasks.id);
 		return this.assembleListItems(rows);
 	}
@@ -929,16 +1052,18 @@ export class TaskService {
 		tasks: TaskListItem[];
 		summary: DashboardSummary;
 	}> {
-		const tasks = await this.listTasks();
+		const context = await this.loadActorContext(volunteerId);
+		const tasks = await this.listTasks(context ?? undefined);
 		const summary = await this.getDashboardSummary(volunteerId);
 		return { tasks, summary };
 	}
 
-	async getTask(id: number): Promise<TaskDetail | null> {
+	async getTask(id: number, viewer?: ActorContext): Promise<TaskDetail | null> {
+		const visible = viewer ? this.visibilityFilter(viewer) : undefined;
 		const [row] = await this.db
 			.select()
 			.from(tasks)
-			.where(and(eq(tasks.id, id), isNull(tasks.deletedAt)));
+			.where(and(eq(tasks.id, id), isNull(tasks.deletedAt), visible));
 		if (!row) return null;
 
 		const [noteRows, items] = await Promise.all([
@@ -957,6 +1082,16 @@ export class TaskService {
 
 	/** Claiming an open task: direct assignment unless capacity/curation says otherwise. */
 	async claimTask(id: number, volunteerId: number): Promise<Task> {
+		// Discovery → acceptance (§5): a member can only claim what they can see.
+		const viewer = await this.loadActorContext(volunteerId);
+		if (viewer) {
+			const [seen] = await this.db
+				.select({ id: tasks.id })
+				.from(tasks)
+				.where(and(eq(tasks.id, id), isNull(tasks.deletedAt), this.visibilityFilter(viewer)));
+			if (!seen) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
+		}
+
 		const result = await this.db.transaction(async (tx) => {
 			const [task] = await tx
 				.select()
@@ -1002,10 +1137,18 @@ export class TaskService {
 
 	/** Raises a hand on a curated task (admin picks from the pool later). */
 	async raiseHand(id: number, volunteerId: number): Promise<void> {
+		// Offering is an acceptance step (§5): only visible curated tasks.
+		const viewer = await this.loadActorContext(volunteerId);
 		const [task] = await this.db
 			.select()
 			.from(tasks)
-			.where(and(eq(tasks.id, id), isNull(tasks.deletedAt)));
+			.where(
+				and(
+					eq(tasks.id, id),
+					isNull(tasks.deletedAt),
+					viewer ? this.visibilityFilter(viewer) : undefined
+				)
+			);
 		if (!task) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
 		if (task.status === 'finished' || task.status === 'canceled')
 			throw new ServiceError('task_not_idle', `Sarcina ${id} nu mai este activă`);
@@ -1313,9 +1456,15 @@ export class TaskService {
 	 * blocks something are dropped (a gone task can't keep others waiting).
 	 */
 	async trashTask(id: number, actorId: number): Promise<Task> {
-		const actor = await this.getVolunteer(actorId);
-		if (!actor || !isAdminRole(actor.role))
-			throw new ServiceError('forbidden', 'Doar administratorii pot șterge sarcini');
+		const [existing] = await this.db.select().from(tasks).where(eq(tasks.id, id));
+		if (!existing) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
+
+		// Deleting follows the edit matrix (§4.3 — no delete-only cells).
+		const actor = await this.loadActorContext(actorId);
+		if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+		const target = await this.loadTaskTarget(existing);
+		if (!canDeleteTask(actor, target.task, target.project))
+			throw new ServiceError('forbidden', 'Nu ai dreptul să ștergi această sarcină');
 
 		const deletedAt = new Date().toISOString();
 		const result = await this.db.transaction(async (tx) => {
@@ -1336,9 +1485,15 @@ export class TaskService {
 
 	/** Restores a trashed task (and its trash-mates from the same delete). */
 	async restoreTask(id: number, actorId: number): Promise<Task> {
-		const actor = await this.getVolunteer(actorId);
-		if (!actor || !isAdminRole(actor.role))
-			throw new ServiceError('forbidden', 'Doar administratorii pot restaura sarcini');
+		const [existing] = await this.db.select().from(tasks).where(eq(tasks.id, id));
+		if (!existing) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
+
+		// Restoring = undoing a delete: whoever may edit the task may restore it.
+		const actor = await this.loadActorContext(actorId);
+		if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+		const target = await this.loadTaskTarget(existing);
+		if (!canEditTask(actor, target.task, target.project))
+			throw new ServiceError('forbidden', 'Nu ai dreptul să restaurezi această sarcină');
 
 		const result = await this.db.transaction(async (tx) => {
 			const [row] = await tx.select().from(tasks).where(eq(tasks.id, id));
@@ -1492,18 +1647,26 @@ export class TaskService {
 		input: { title: string; description?: string | null },
 		actorId: number
 	): Promise<Project> {
-		const actor = await this.getVolunteer(actorId);
-		if (!actor || !isAdminRole(actor.role))
+		// §4.3: creation is owner + administrators (D14).
+		const actor = await this.loadActorContext(actorId);
+		if (!actor || !canCreateProject(actor))
 			throw new ServiceError('forbidden', 'Doar administratorii pot crea proiecte');
 		const [row] = await this.db
 			.insert(projects)
 			.values({ title: input.title, description: input.description ?? null, createdBy: actorId })
 			.returning();
+		// The creator leads from day one (assignment is otherwise owner/admin
+		// territory; without a lead the first department link would lock even
+		// the creator out under strict D8).
+		await this.db
+			.insert(projectLeads)
+			.values({ projectId: row.id, memberId: actorId })
+			.onConflictDoNothing();
 		return toProject(row);
 	}
 
 	async listProjects(volunteerId?: number): Promise<ProjectSummary[]> {
-		const [rows, taskCounts, followerCounts, myFollows] = await Promise.all([
+		const [rows, taskCounts, memberCounts, myMemberships] = await Promise.all([
 			this.db.select().from(projects).orderBy(projects.id),
 			this.db
 				.select({ projectId: tasks.projectId, count: sql<number>`count(*)` })
@@ -1511,23 +1674,23 @@ export class TaskService {
 				.where(isNull(tasks.deletedAt))
 				.groupBy(tasks.projectId),
 			this.db
-				.select({ projectId: projectFollowers.projectId, count: sql<number>`count(*)` })
-				.from(projectFollowers)
-				.groupBy(projectFollowers.projectId),
+				.select({ projectId: projectMembers.projectId, count: sql<number>`count(*)` })
+				.from(projectMembers)
+				.groupBy(projectMembers.projectId),
 			volunteerId
 				? this.db
-						.select({ projectId: projectFollowers.projectId })
-						.from(projectFollowers)
-						.where(eq(projectFollowers.volunteerId, volunteerId))
+						.select({ projectId: projectMembers.projectId })
+						.from(projectMembers)
+						.where(eq(projectMembers.memberId, volunteerId))
 				: Promise.resolve([] as { projectId: number }[])
 		]);
 		const tasksBy = new Map(taskCounts.map((t) => [t.projectId, t.count]));
-		const followersBy = new Map(followerCounts.map((f) => [f.projectId, f.count]));
-		const mine = new Set(myFollows.map((f) => f.projectId));
+		const membersBy = new Map(memberCounts.map((m) => [m.projectId, m.count]));
+		const mine = new Set(myMemberships.map((m) => m.projectId));
 		return rows.map((r) => ({
 			...toProject(r),
 			taskCount: tasksBy.get(r.id) ?? 0,
-			followerCount: followersBy.get(r.id) ?? 0,
+			followerCount: membersBy.get(r.id) ?? 0,
 			following: mine.has(r.id)
 		}));
 	}
@@ -1546,20 +1709,26 @@ export class TaskService {
 		return toProject(row);
 	}
 
+	/** Self-service project join (D15): eligibility per the project's scope. */
 	async followProject(projectId: number, volunteerId: number): Promise<void> {
 		const project = await this.getProject(projectId);
 		if (!project) throw new ServiceError('project_not_found', `Proiectul ${projectId} nu există`);
-		await this.db.insert(projectFollowers).values({ projectId, volunteerId }).onConflictDoNothing();
+		const actor = await this.loadActorContext(volunteerId);
+		if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+		const ref = await this.loadProjectRef(projectId);
+		if (!canJoinProject(actor, { ...ref, scope: project.scope }))
+			throw new ServiceError('forbidden', 'Poți intra doar în proiectele departamentelor tale');
+		await this.db
+			.insert(projectMembers)
+			.values({ projectId, memberId: volunteerId })
+			.onConflictDoNothing();
 	}
 
 	async unfollowProject(projectId: number, volunteerId: number): Promise<void> {
 		await this.db
-			.delete(projectFollowers)
+			.delete(projectMembers)
 			.where(
-				and(
-					eq(projectFollowers.projectId, projectId),
-					eq(projectFollowers.volunteerId, volunteerId)
-				)
+				and(eq(projectMembers.projectId, projectId), eq(projectMembers.memberId, volunteerId))
 			);
 	}
 
@@ -1670,9 +1839,9 @@ export class TaskService {
 		const project = await this.getProject(task.projectId);
 		if (!project) return;
 		const followers = await this.db
-			.select({ volunteerId: projectFollowers.volunteerId })
-			.from(projectFollowers)
-			.where(eq(projectFollowers.projectId, task.projectId));
+			.select({ volunteerId: projectMembers.memberId })
+			.from(projectMembers)
+			.where(eq(projectMembers.projectId, task.projectId));
 		const text = `📢 Sarcină nouă în «${project.title}»: #${task.id} ${task.title}`;
 		for (const { volunteerId } of followers) {
 			if (volunteerId === actorId) continue;
@@ -1692,9 +1861,9 @@ export class TaskService {
 		const who = await this.getVolunteer(assigneeId);
 		const name = who ? volunteerName(who) : `#${assigneeId}`;
 		const followers = await this.db
-			.select({ volunteerId: projectFollowers.volunteerId })
-			.from(projectFollowers)
-			.where(eq(projectFollowers.projectId, task.projectId));
+			.select({ volunteerId: projectMembers.memberId })
+			.from(projectMembers)
+			.where(eq(projectMembers.projectId, task.projectId));
 		const text = `👤 ${name} lucrează la #${task.id} ${task.title} (din «${project.title}»)`;
 		for (const { volunteerId } of followers) {
 			if (volunteerId === assigneeId || volunteerId === actorId) continue;
@@ -1710,9 +1879,9 @@ export class TaskService {
 		const who = await this.getVolunteer(refuserId);
 		const name = who ? volunteerName(who) : `#${refuserId}`;
 		const followers = await this.db
-			.select({ volunteerId: projectFollowers.volunteerId })
-			.from(projectFollowers)
-			.where(eq(projectFollowers.projectId, task.projectId));
+			.select({ volunteerId: projectMembers.memberId })
+			.from(projectMembers)
+			.where(eq(projectMembers.projectId, task.projectId));
 		const text = `↩ ${name} a renunțat la #${task.id} ${task.title} (din «${project.title}»)`;
 		for (const { volunteerId: followerId } of followers) {
 			if (followerId === refuserId) continue;
@@ -1780,13 +1949,15 @@ export class TaskService {
 		}));
 	}
 
-	/** Lists a project's followers (for the board's staffing view). */
+	/** Lists a project's members (the board's staffing/preassign pool).
+	 * Legacy name kept for the API route; rows come from project_members
+	 * since the membership switch (D15). */
 	async listProjectFollowers(projectId: number): Promise<Volunteer[]> {
 		const rows = await this.db
 			.select({ volunteer: volunteers })
-			.from(projectFollowers)
-			.innerJoin(volunteers, eq(projectFollowers.volunteerId, volunteers.id))
-			.where(eq(projectFollowers.projectId, projectId))
+			.from(projectMembers)
+			.innerJoin(volunteers, eq(projectMembers.memberId, volunteers.id))
+			.where(eq(projectMembers.projectId, projectId))
 			.orderBy(volunteers.id);
 		return rows.map((r) => toVolunteer(r.volunteer));
 	}

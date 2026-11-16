@@ -8,8 +8,9 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 	const id = Number(params.id);
 	const project = await service.getProject(id);
 	if (!project) error(404, 'Proiectul nu există');
+	const context = (await service.loadActorContext(locals.volunteer.id)) ?? undefined;
 	const [tasks, followers] = await Promise.all([
-		service.listTasks(),
+		service.listTasks(context),
 		service.listProjectFollowers(id)
 	]);
 	return {

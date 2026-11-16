@@ -11,13 +11,14 @@ import type { RequestHandler } from './$types';
 /** Project details: the project, its tasks with assignment status, and its followers. */
 export const GET: RequestHandler = async ({ params, request, locals }) =>
 	handle(async () => {
-		await requireVolunteer(request, locals);
+		const viewer = await requireVolunteer(request, locals);
 		const service = getService();
 		const id = Number(params.id);
 		const project = await service.getProject(id);
 		if (!project) return json({ error: 'project_not_found' }, { status: 404 });
+		const context = (await service.loadActorContext(viewer.id)) ?? undefined;
 		const [tasks, followers] = await Promise.all([
-			service.listTasks(),
+			service.listTasks(context),
 			service.listProjectFollowers(id)
 		]);
 		return json({

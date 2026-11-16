@@ -67,9 +67,14 @@ function administers(actor: ActorContext, departmentId: number): boolean {
 	return isAdministrator(actor) && actor.departments.includes(departmentId);
 }
 
-/** Administrator power over a project = via one of its linked departments. */
+/** Administrator power over a project = via one of its linked departments.
+ * Transitional (decision, visibility slice): while a project has NO
+ * department links at all — the pre-department era — administrators keep
+ * their previous org-wide project rights; the first link makes D8 strict. */
 function adminLinked(actor: ActorContext, project: ProjectRef): boolean {
-	return isAdministrator(actor) && project.departmentIds.some((d) => actor.departments.includes(d));
+	if (!isAdministrator(actor)) return false;
+	if (project.departmentIds.length === 0) return true;
+	return project.departmentIds.some((d) => actor.departments.includes(d));
 }
 
 // --- member management ------------------------------------------------------
