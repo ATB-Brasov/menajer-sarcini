@@ -392,6 +392,8 @@ export interface Group {
 	title: string | null;
 	department: string | null;
 	defaultTags: string | null;
+	/** Tasks created in this chat land in this project unless one is picked. */
+	defaultProjectId: number | null;
 	createdAt: string;
 }
 

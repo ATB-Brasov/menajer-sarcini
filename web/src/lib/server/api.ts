@@ -101,7 +101,8 @@ const groupSchema = z.object({
 
 const groupPatchSchema = z.object({
 	department: z.string().trim().max(200).nullable().optional(),
-	defaultTags: z.string().trim().max(500).nullable().optional()
+	defaultTags: z.string().trim().max(500).nullable().optional(),
+	defaultProjectId: z.number().int().positive().nullable().optional()
 });
 
 const projectSchema = z.object({
@@ -132,6 +133,7 @@ const ERROR_STATUS: Record<ServiceError['code'], number> = {
 	volunteer_not_found: 404,
 	group_not_found: 404,
 	project_not_found: 404,
+	project_archived: 409,
 	not_assignee: 403,
 	forbidden: 403,
 	account_disabled: 403,

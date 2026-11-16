@@ -188,7 +188,14 @@ export const api = {
 			body: JSON.stringify({ chatId, title })
 		}),
 
-	updateGroup: (id: number, patch: { department?: string | null; defaultTags?: string | null }) =>
+	updateGroup: (
+		id: number,
+		patch: {
+			department?: string | null;
+			defaultTags?: string | null;
+			defaultProjectId?: number | null;
+		}
+	) =>
 		request<Group>(`/api/groups/${id}`, {
 			method: 'PATCH',
 			body: JSON.stringify(patch)

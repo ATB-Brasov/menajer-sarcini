@@ -1,0 +1,1 @@
+ALTER TABLE `groups` ADD `default_project_id` integer REFERENCES projects(id);

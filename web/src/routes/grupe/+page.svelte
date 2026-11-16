@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { invalidateAll } from '$app/navigation';
+	import { onMount } from 'svelte';
 	import { api, isAdmin, type Group } from '$lib/api';
+	import type { ProjectSummary } from '$lib/types';
 	import { haptic } from '$lib/telegram';
 
 	let { data } = $props();
@@ -13,14 +15,26 @@
 
 	const canManage = $derived(me !== null && isAdmin(me.role));
 
+	// Active projects for the "default project" picker in the edit form.
+	let projects = $state<ProjectSummary[]>([]);
+	onMount(async () => {
+		try {
+			projects = (await api.listProjects()).filter((p) => p.status === 'active');
+		} catch {
+			projects = [];
+		}
+	});
+
 	// --- editing a group's defaults ---
 	let editingId = $state<number | null>(null);
 	let editDepartment = $state('');
 	let editTags = $state('');
+	let editProjectId = $state('');
 
 	function startEdit(g: Group) {
 		editDepartment = g.department ?? '';
 		editTags = g.defaultTags ?? '';
+		editProjectId = g.defaultProjectId !== null ? String(g.defaultProjectId) : '';
 		editingId = g.id;
 	}
 
@@ -28,9 +42,17 @@
 		busy = true;
 		error = null;
 		try {
+			const currentProject = g.defaultProjectId !== null ? String(g.defaultProjectId) : '';
 			await api.updateGroup(g.id, {
 				department: editDepartment.trim() || null,
-				defaultTags: editTags.trim() || null
+				defaultTags: editTags.trim() || null,
+				// Unchanged project → don't resend (an archived one would be rejected).
+				defaultProjectId:
+					editProjectId === currentProject
+						? undefined
+						: editProjectId
+							? Number(editProjectId)
+							: null
 			});
 			haptic('success');
 			editingId = null;
@@ -143,13 +165,19 @@
 					>
 				</button>
 
-				{#if g.department || g.defaultTags}
+				{#if g.department || g.defaultTags || g.defaultProjectId !== null}
 					<div class="text-hint pt-1 text-xs">
 						{#if g.department}departament: {g.department}{/if}
 						{#if g.department && g.defaultTags}
 							·
 						{/if}
 						{#if g.defaultTags}taguri: {g.defaultTags}{/if}
+						{#if (g.department || g.defaultTags) && g.defaultProjectId !== null}
+							·
+						{/if}
+						{#if g.defaultProjectId !== null}
+							proiect: «{g.defaultProjectTitle ?? `#${g.defaultProjectId}`}»
+						{/if}
 					</div>
 				{/if}
 
@@ -167,6 +195,25 @@
 							bind:value={editTags}
 							maxlength={500}
 						/>
+						<label class="text-hint text-xs">
+							Proiect implicit (opțional)
+							<select bind:value={editProjectId}>
+								<option value="">— fără proiect —</option>
+								{#each projects as p (p.id)}
+									<option value={String(p.id)}>{p.title}</option>
+								{/each}
+								<!-- Keep the current value selectable even if it got archived. -->
+								{#if editProjectId && !projects.some((p) => String(p.id) === editProjectId)}
+									<option value={editProjectId}>
+										{editingId !== null
+											? (groups.find((x) => x.id === editingId)?.defaultProjectTitle ??
+												`#${editProjectId}`)
+											: `#${editProjectId}`}
+										(arhivat)
+									</option>
+								{/if}
+							</select>
+						</label>
 						<div class="flex gap-2">
 							<button
 								type="button"

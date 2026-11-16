@@ -307,7 +307,7 @@ export const notes = sqliteTable(
 
 /**
  * Registered Telegram groups. Each group can carry its own defaults
- * (department, tags) for future per-group task features.
+ * (department, tags, project) for future per-group task features.
  */
 export const groups = sqliteTable(
 	'groups',
@@ -317,6 +317,9 @@ export const groups = sqliteTable(
 		title: text('title'),
 		department: text('department'),
 		defaultTags: text('default_tags'),
+		// Tasks created in this chat (via the bot) land in this project unless
+		// the caller picked one explicitly.
+		defaultProjectId: integer('default_project_id').references(() => projects.id),
 		createdAt: text('created_at')
 			.notNull()
 			.$defaultFn(() => new Date().toISOString())

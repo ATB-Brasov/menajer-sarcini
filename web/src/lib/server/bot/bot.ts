@@ -153,7 +153,7 @@ export function createBot(
 				'Descrierea fiecărei comenzi o găsești în meniul de comenzi al botului.\n' +
 				'Doar pentru administratori: /sarcina_noua «titlu» (sau răspunde la un ' +
 				'mesaj cu /sarcina_noua ca să devină descrierea sarcinii), /reactiveaza «id» (readuce ' +
-				'o sarcină anulată), /promoveaza «id», /degradeaza «id», /setgrup (în grup), /sync (în grup)'
+				'o sarcină anulată), /promoveaza «id», /degradeaza «id», /setgrup [proiect] (în grup), /sync (în grup)'
 		);
 	});
 
@@ -559,10 +559,45 @@ export function createBot(
 		}
 		const title =
 			(ctx.chat.type === 'supergroup' && 'title' in ctx.chat ? ctx.chat.title : null) ?? null;
-		const group = await service.registerGroup({ chatId: ctx.chat.id, title });
+
+		// Optional argument: /setgrup «proiect» sets the default project for
+		// tasks created here (matched by #id or exact title, case-insensitive).
+		const projArg = ctx.match?.trim() ?? '';
+		let defaultProjectId: number | undefined;
+		let projectName: string | null = null;
+		if (projArg) {
+			const all = await service.listProjects();
+			const wanted = projArg.replace(/^#/, '');
+			const project = /^\d+$/.test(wanted)
+				? all.find((p) => String(p.id) === wanted)
+				: all.find((p) => p.title.toLowerCase() === projArg.toLowerCase());
+			if (!project) {
+				await ctx.reply(
+					`Nu am găsit proiectul «${esc(projArg)}». Folosește /setgrup «#id» sau numele exact al proiectului (lista e în Mini App, tab-ul Proiecte).`
+				);
+				return;
+			}
+			if (project.status !== 'active') {
+				await ctx.reply(`Proiectul «${esc(project.title)}» e arhivat și nu poate fi implicit.`);
+				return;
+			}
+			defaultProjectId = project.id;
+			projectName = project.title;
+		}
+
+		const group = await service.registerGroup({
+			chatId: ctx.chat.id,
+			title,
+			defaultProjectId
+		});
+		const projectLine =
+			defaultProjectId !== undefined
+				? `\nProiect implicit: «${esc(projectName ?? projArg)}» — sarcinile noi create aici intră automat în el.`
+				: '';
 		await ctx.reply(
 			`Grupul «${esc(group.title ?? `#${ctx.chat.id}`)}» a fost înregistrat (#${group.id}).\n` +
-				'Acum pot urmări cine interacționează aici. Rulează /sync ca să creezi conturi pentru membri.',
+				'Acum pot urmări cine interacționează aici. Rulează /sync ca să creezi conturi pentru membri.' +
+				projectLine,
 			{ parse_mode: 'HTML' }
 		);
 	});
@@ -577,12 +612,17 @@ export function createBot(
 			);
 			return;
 		}
+		const projects = new Map((await service.listProjects()).map((p) => [p.id, p.title]));
 		const lines = await Promise.all(
 			registered.map(async (g) => {
 				const members = await service.listChatMembers(g.chatId);
 				const department = g.department ? ` · departament: ${esc(g.department)}` : '';
 				const tags = g.defaultTags ? ` · taguri: ${esc(g.defaultTags)}` : '';
-				return `• «${esc(g.title ?? `#${g.chatId}`)}» (#${g.id}) — ${members.length} membri urmăriți${department}${tags}`;
+				const project =
+					g.defaultProjectId !== null
+						? ` · proiect implicit: «${esc(projects.get(g.defaultProjectId) ?? `#${g.defaultProjectId}`)}»`
+						: '';
+				return `• «${esc(g.title ?? `#${g.chatId}`)}» (#${g.id}) — ${members.length} membri urmăriți${department}${tags}${project}`;
 			})
 		);
 		await ctx.reply(`Grupuri:\n\n${lines.join('\n')}`, { parse_mode: 'HTML' });

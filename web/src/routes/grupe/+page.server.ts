@@ -8,7 +8,11 @@ export const load: PageServerLoad = async ({ locals }) => {
 	const withSizes = await Promise.all(
 		groups.map(async (g) => ({
 			...g,
-			memberCount: (await service.listChatMembers(g.chatId)).length
+			memberCount: (await service.listChatMembers(g.chatId)).length,
+			defaultProjectTitle:
+				g.defaultProjectId !== null
+					? ((await service.getProject(g.defaultProjectId))?.title ?? null)
+					: null
 		}))
 	);
 	return { groups: withSizes };

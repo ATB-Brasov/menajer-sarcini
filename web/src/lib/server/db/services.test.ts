@@ -1071,6 +1071,78 @@ describe('phase 2 — tags prefill', () => {
 	});
 });
 
+describe('group default project', () => {
+	let service: TaskService;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	async function owner() {
+		await service.bootstrapOwner(1);
+		return (await service.getVolunteerByTelegramId(1))!;
+	}
+
+	it('assigns group-created tasks to the default project', async () => {
+		const admin = await owner();
+		const project = await service.createProject({ title: 'Campanie' }, admin.id);
+		await service.registerGroup({ chatId: -100123, defaultProjectId: project.id });
+
+		const fromGroup = await service.createTask({ title: 'a', groupChatId: -100123 });
+		expect(fromGroup.projectId).toBe(project.id);
+
+		// explicit project wins over the group default
+		const other = await service.createProject({ title: 'Celălalt' }, admin.id);
+		const explicit = await service.createTask({
+			title: 'b',
+			groupChatId: -100123,
+			projectId: other.id
+		});
+		expect(explicit.projectId).toBe(other.id);
+
+		// web-created tasks (no group chat) get no project
+		const fromWeb = await service.createTask({ title: 'c' });
+		expect(fromWeb.projectId).toBeNull();
+	});
+
+	it('skips an archived default project at creation', async () => {
+		const admin = await owner();
+		const project = await service.createProject({ title: 'Campanie' }, admin.id);
+		await service.registerGroup({ chatId: -100123, defaultProjectId: project.id });
+		await service.updateProject(project.id, { status: 'archived' });
+
+		const task = await service.createTask({ title: 'a', groupChatId: -100123 });
+		expect(task.projectId).toBeNull();
+	});
+
+	it('rejects archived or missing projects as the group default', async () => {
+		const admin = await owner();
+		const g = await service.registerGroup({ chatId: -100123 });
+		const project = await service.createProject({ title: 'Campanie' }, admin.id);
+		await service.updateProject(project.id, { status: 'archived' });
+
+		await expect(service.updateGroup(g.id, { defaultProjectId: project.id })).rejects.toMatchObject(
+			{
+				code: 'project_archived'
+			} satisfies Partial<ServiceError>
+		);
+		await expect(service.updateGroup(g.id, { defaultProjectId: 9999 })).rejects.toMatchObject({
+			code: 'project_not_found'
+		} satisfies Partial<ServiceError>);
+
+		// clearing and setting a live project work
+		await service.updateGroup(g.id, { defaultProjectId: null });
+		expect((await service.getGroup(g.id))!.defaultProjectId).toBeNull();
+		const live = await service.createProject({ title: 'Activ' }, admin.id);
+		const set = await service.updateGroup(g.id, { defaultProjectId: live.id });
+		expect(set.defaultProjectId).toBe(live.id);
+	});
+});
+
 describe('phase 2 — reminders & event starts', () => {
 	let service: TaskService;
 	let dbUrl: string;

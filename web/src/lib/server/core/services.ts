@@ -67,6 +67,7 @@ export class ServiceError extends Error {
 			| 'already_linked'
 			| 'group_not_found'
 			| 'project_not_found'
+			| 'project_archived'
 			| 'approval_required'
 			| 'task_full'
 			| 'not_curated'
@@ -205,6 +206,7 @@ function toGroup(row: typeof groups.$inferSelect): Group {
 		title: row.title,
 		department: row.department,
 		defaultTags: row.defaultTags,
+		defaultProjectId: row.defaultProjectId,
 		createdAt: toDate(row.createdAt).toISOString()
 	};
 }
@@ -681,8 +683,8 @@ export class TaskService {
 			if (!project) throw new ServiceError('project_not_found', 'Proiectul nu există');
 		}
 
-		// Tasks created in a registered group inherit its default tags unless
-		// the caller specified their own.
+		// Tasks created in a registered group inherit its default tags and
+		// default project unless the caller specified their own.
 		let tags = input.tags;
 		if ((tags === undefined || tags === null || tags.length === 0) && input.groupChatId != null) {
 			const group = await this.getGroupByChatId(input.groupChatId);
@@ -692,6 +694,15 @@ export class TaskService {
 					.split(',')
 					.map((t) => t.trim())
 					.filter(Boolean);
+		}
+		let projectId = input.projectId ?? null;
+		if (projectId === null && input.groupChatId != null) {
+			const group = await this.getGroupByChatId(input.groupChatId);
+			// Archived defaults are skipped, not rejected — creation keeps working.
+			if (group?.defaultProjectId != null) {
+				const project = await this.getProject(group.defaultProjectId);
+				if (project?.status === 'active') projectId = group.defaultProjectId;
+			}
 		}
 
 		const points = computeWorth(input.importance ?? 'normal', bonus);
@@ -707,7 +718,7 @@ export class TaskService {
 				startDate: input.startDate ?? null,
 				deadline: input.deadline ?? null,
 				parentId: input.parentId ?? null,
-				projectId: input.projectId ?? null,
+				projectId: projectId,
 				neededAssignees: input.neededAssignees ?? null,
 				requiresApproval: input.requiresApproval ?? false,
 				tags: tags?.length ? tags.join(',') : null,
@@ -1800,27 +1811,43 @@ export class TaskService {
 
 	// --- groups & roster ---
 
+	/** Validates a project reference used as a group default: must exist and
+	 * not be archived. */
+	private async assertDefaultProject(projectId: number): Promise<void> {
+		const project = await this.getProject(projectId);
+		if (!project) throw new ServiceError('project_not_found', `Proiectul ${projectId} nu există`);
+		if (project.status !== 'active')
+			throw new ServiceError(
+				'project_archived',
+				`Proiectul ${projectId} e arhivat și nu poate fi implicit`
+			);
+	}
+
 	/** Registers (or updates) a Telegram group in the DB, keyed by chat id. */
 	async registerGroup(input: {
 		chatId: number;
 		title?: string | null;
 		department?: string | null;
 		defaultTags?: string | null;
+		defaultProjectId?: number | null;
 	}): Promise<Group> {
+		if (input.defaultProjectId != null) await this.assertDefaultProject(input.defaultProjectId);
 		const [row] = await this.db
 			.insert(groups)
 			.values({
 				chatId: input.chatId,
 				title: input.title ?? null,
 				department: input.department ?? null,
-				defaultTags: input.defaultTags ?? null
+				defaultTags: input.defaultTags ?? null,
+				defaultProjectId: input.defaultProjectId ?? null
 			})
 			.onConflictDoUpdate({
 				target: groups.chatId,
 				set: {
 					title: sql`coalesce(excluded.title, ${groups.title})`,
 					department: sql`coalesce(excluded.department, ${groups.department})`,
-					defaultTags: sql`coalesce(excluded.default_tags, ${groups.defaultTags})`
+					defaultTags: sql`coalesce(excluded.default_tags, ${groups.defaultTags})`,
+					defaultProjectId: sql`coalesce(excluded.default_project_id, ${groups.defaultProjectId})`
 				}
 			})
 			.returning();
@@ -1844,13 +1871,19 @@ export class TaskService {
 
 	async updateGroup(
 		id: number,
-		patch: { department?: string | null; defaultTags?: string | null }
+		patch: {
+			department?: string | null;
+			defaultTags?: string | null;
+			defaultProjectId?: number | null;
+		}
 	): Promise<Group> {
+		if (patch.defaultProjectId != null) await this.assertDefaultProject(patch.defaultProjectId);
 		const [row] = await this.db
 			.update(groups)
 			.set({
 				department: patch.department === undefined ? undefined : patch.department,
-				defaultTags: patch.defaultTags === undefined ? undefined : patch.defaultTags
+				defaultTags: patch.defaultTags === undefined ? undefined : patch.defaultTags,
+				defaultProjectId: patch.defaultProjectId === undefined ? undefined : patch.defaultProjectId
 			})
 			.where(eq(groups.id, id))
 			.returning();
