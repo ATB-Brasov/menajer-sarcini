@@ -42,7 +42,7 @@ const noteSchema = z.object({
 });
 
 const roleSchema = z.object({
-	role: z.enum(['owner', 'admin', 'volunteer'])
+	role: z.enum(['owner', 'administrator', 'member'])
 });
 
 const loginSchema = z.object({
@@ -72,7 +72,7 @@ const accountSchema = z.object({
 	email: z.string().trim().min(3).max(200),
 	firstName: z.string().trim().min(1).max(100).optional(),
 	lastName: z.string().trim().max(100).optional(),
-	role: z.enum(['owner', 'admin', 'volunteer']).optional()
+	role: z.enum(['owner', 'administrator', 'member']).optional()
 });
 
 const activeSchema = z.object({

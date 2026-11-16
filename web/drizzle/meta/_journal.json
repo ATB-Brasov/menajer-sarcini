@@ -92,6 +92,20 @@
       "when": 1794837867254,
       "tag": "0012_group_default_project",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1794851670540,
+      "tag": "0013_robotyaga_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1794853642249,
+      "tag": "0014_member_roles",
+      "breakpoints": true
     }
   ]
 }

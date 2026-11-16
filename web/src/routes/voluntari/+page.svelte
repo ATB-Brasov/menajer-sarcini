@@ -155,7 +155,7 @@
 				<span
 					class="text-sm {v.role === 'owner'
 						? 'text-tg-accent font-semibold'
-						: v.role === 'admin'
+						: v.role === 'administrator'
 							? 'text-tg-link'
 							: 'text-hint'}">{ROLE_LABELS[v.role]}</span
 				>
@@ -163,18 +163,18 @@
 
 				{#if canManage && v.id !== me?.id}
 					<div class="flex w-full flex-wrap gap-2 pt-1">
-						{#if v.role === 'volunteer'}
+						{#if v.role === 'member'}
 							<button
 								class="bg-tg-secondary text-tg-text text-xs"
-								onclick={() => setRole(v, 'admin')}
+								onclick={() => setRole(v, 'administrator')}
 								disabled={busyId !== null}
 							>
 								Promovează
 							</button>
-						{:else if v.role === 'admin'}
+						{:else if v.role === 'administrator'}
 							<button
 								class="bg-tg-secondary text-tg-danger text-xs"
-								onclick={() => setRole(v, 'volunteer')}
+								onclick={() => setRole(v, 'member')}
 								disabled={busyId !== null}
 							>
 								Retrogradează

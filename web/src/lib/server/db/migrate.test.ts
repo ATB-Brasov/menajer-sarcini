@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createClient } from '@libsql/client';
 import { runMigrations } from './migrate';
@@ -17,17 +17,28 @@ describe('runMigrations', () => {
 		expect(names).toEqual([
 			'__drizzle_migrations',
 			'chat_members',
+			'department_members',
+			'departments',
 			'groups',
 			'notes',
+			'notification_overrides',
 			'notifications',
+			'organisations',
 			'password_resets',
 			'points_events',
+			'project_departments',
 			'project_followers',
+			'project_leads',
+			'project_members',
 			'projects',
 			'sessions',
+			'tags',
 			'task_assignees',
 			'task_candidates',
 			'task_deps',
+			'task_shares',
+			'task_suggestions',
+			'taskmaster_scopes',
 			'tasks',
 			'volunteers'
 		]);
@@ -90,6 +101,72 @@ describe('runMigrations', () => {
 		expect(task.rows[0].points).toBe(1);
 		expect(task.rows[0].urgency).toBe('normal');
 		expect(task.rows[0].kind).toBe('task');
+		client.close();
+	});
+
+	it('0013 backfills org, authorship, root level and leads on a pre-foundation database', async () => {
+		const dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-mig13-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		const client = createClient({ url: dbUrl });
+		const asBatch = (sql: string) =>
+			client.executeMultiple(
+				// Exactly what libsql's migrate() does: FK enforcement off while
+				// DDL/backfills run, restored afterwards — this is why the
+				// org_id ALTERs (REFERENCES + non-NULL default) are legal.
+				'PRAGMA foreign_keys=off;\n' +
+					sql
+						.split('--> statement-breakpoint')
+						.map((s) => s.trim())
+						.filter(Boolean)
+						.join(';\n') +
+					'\nPRAGMA foreign_keys=on;'
+			);
+
+		// 1. The whole chain up to 0012 on an empty DB = a live pre-Robotyaga instance.
+		const drizzleDir = new URL('../../../../drizzle/', import.meta.url);
+		const chain = readdirSync(drizzleDir)
+			.filter((f) => f.endsWith('.sql') && f < '0013')
+			.sort();
+		for (const file of chain) await asBatch(readFileSync(new URL(file, drizzleDir), 'utf8'));
+
+		// 2. Legacy-shaped data: an owner, a member, a project with a creator
+		//    and two tasks — one rooted in the project, one without.
+		await client.execute(
+			`INSERT INTO volunteers (telegram_id, first_name, role, created_at) VALUES
+			 (1, 'Owner', 'owner', '2026-01-01T00:00:00.000Z'),
+			 (2, 'Ana', 'volunteer', '2026-01-01T00:00:00.000Z')`
+		);
+		await client.execute(
+			`INSERT INTO projects (title, created_by, created_at) VALUES ('Campanie', 1, '2026-01-01T00:00:00.000Z')`
+		);
+		await client.execute(
+			`INSERT INTO tasks (title, project_id) VALUES ('cu proiect', 1), ('fără proiect', NULL)`
+		);
+
+		// 3. Apply the foundation migration exactly as the migrator would.
+		await asBatch(
+			readFileSync(
+				new URL('../../../../drizzle/0013_robotyaga_foundation.sql', import.meta.url),
+				'utf8'
+			)
+		);
+
+		// 4. Assertions: org row, authorship → owner, root by project, leads seed.
+		const orgs = await client.execute('SELECT id FROM organisations');
+		expect(orgs.rows).toEqual([{ id: 1 }]);
+
+		const rooted = await client.execute(
+			'SELECT created_by, root_kind, root_id FROM tasks WHERE id = 1'
+		);
+		expect(rooted.rows[0]).toEqual({ created_by: 1, root_kind: 'project', root_id: 1 });
+
+		const plain = await client.execute(
+			'SELECT created_by, root_kind, root_id FROM tasks WHERE id = 2'
+		);
+		expect(plain.rows[0]).toEqual({ created_by: 1, root_kind: 'global', root_id: null });
+
+		const leads = await client.execute('SELECT project_id, member_id FROM project_leads');
+		expect(leads.rows).toEqual([{ project_id: 1, member_id: 1 }]);
+
 		client.close();
 	});
 });

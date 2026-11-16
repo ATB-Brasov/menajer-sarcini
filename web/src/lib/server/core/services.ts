@@ -117,6 +117,9 @@ function toTask(row: typeof tasks.$inferSelect): Task {
 		sourceMessageId: row.sourceMessageId,
 		parentId: row.parentId,
 		projectId: row.projectId,
+		createdBy: row.createdBy,
+		rootKind: row.rootKind,
+		rootId: row.rootId,
 		neededAssignees: row.neededAssignees,
 		requiresApproval: row.requiresApproval,
 		tags: parseTags(row.tags),
@@ -267,7 +270,8 @@ export class TaskService {
 			.insert(volunteers)
 			.values(values)
 			.onConflictDoUpdate({
-				target: volunteers.telegramId,
+				// Uniqueness is per organisation since Robotyaga scoping (§1).
+				target: [volunteers.orgId, volunteers.telegramId],
 				set: {
 					firstName: sql`coalesce(excluded.first_name, ${volunteers.firstName})`,
 					lastName: sql`coalesce(excluded.last_name, ${volunteers.lastName})`,
@@ -359,12 +363,12 @@ export class TaskService {
 			if (target.role === 'owner')
 				throw new ServiceError('forbidden', 'Un administrator nu poate modifica un proprietar');
 			const legal =
-				(target.role === 'volunteer' && role === 'admin') ||
-				(target.role === 'admin' && role === 'volunteer');
+				(target.role === 'member' && role === 'administrator') ||
+				(target.role === 'administrator' && role === 'member');
 			if (!legal)
 				throw new ServiceError(
 					'forbidden',
-					'Administratorii pot doar promova sau retrograda voluntari'
+					'Administratorii pot doar promova sau retrograda membrii'
 				);
 		}
 
@@ -412,7 +416,7 @@ export class TaskService {
 				lastName: input.lastName ?? null,
 				passwordHash: await hashPassword(tempPassword),
 				mustSetPassword: true,
-				role: input.role ?? 'volunteer'
+				role: input.role ?? 'member'
 			})
 			.returning();
 		return { volunteer: toVolunteer(row), tempPassword };
@@ -719,6 +723,12 @@ export class TaskService {
 				deadline: input.deadline ?? null,
 				parentId: input.parentId ?? null,
 				projectId: projectId,
+				// Root level tracks the project scope (Robotyaga §5) — until
+				// department roots get their creation UI, global is the only
+				// other possibility. Author recorded from day one.
+				rootKind: projectId !== null ? 'project' : 'global',
+				rootId: projectId,
+				createdBy: actorId ?? null,
 				neededAssignees: input.neededAssignees ?? null,
 				requiresApproval: input.requiresApproval ?? false,
 				tags: tags?.length ? tags.join(',') : null,
@@ -765,6 +775,15 @@ export class TaskService {
 				deadline: patch.deadline,
 				parentId: patch.parentId,
 				projectId: patch.projectId,
+				// Root level tracks the project scope (transition invariant of
+				// Robotyaga §5: root=project ⟺ projectId set; global otherwise).
+				rootKind:
+					patch.projectId === undefined
+						? undefined
+						: patch.projectId !== null
+							? 'project'
+							: 'global',
+				rootId: patch.projectId === undefined ? undefined : patch.projectId,
 				neededAssignees: patch.neededAssignees,
 				requiresApproval: patch.requiresApproval,
 				tags:
@@ -1709,7 +1728,7 @@ export class TaskService {
 		const admins = await this.db
 			.select({ id: volunteers.id })
 			.from(volunteers)
-			.where(inArray(volunteers.role, ['owner', 'admin']));
+			.where(inArray(volunteers.role, ['owner', 'administrator']));
 		const text = `🔄 Sarcina #${task.id} «${task.title}» e din nou disponibilă.`;
 		for (const { id } of admins) {
 			if (id === refuserId) continue;

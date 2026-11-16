@@ -546,8 +546,8 @@ export function createBot(
 			}
 		});
 
-	roleCommand('promoveaza', 'admin');
-	roleCommand('degradeaza', 'volunteer');
+	roleCommand('promoveaza', 'administrator');
+	roleCommand('degradeaza', 'member');
 
 	/** Registers the current chat as a managed group (admin only). */
 	bot.command('setgrup', async (ctx) => {

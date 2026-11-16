@@ -29,6 +29,13 @@ export const IMPORTANCE_BASE: Record<TaskImportance, number> = {
 	urgent: 20
 };
 
+/**
+ * Root level of a task/event (Robotyaga §5): global = whole organisation,
+ * department/project = that scope's members. Mirrors `taskRootKinds` in the
+ * DB schema (shared types can't import server modules).
+ */
+export type TaskRootKind = 'global' | 'department' | 'project';
+
 /** Bonus for finishing a deadline-bound deliverable early. */
 export const EARLY_BONUS = 5;
 
@@ -50,12 +57,17 @@ export const KIND_LABELS: Record<TaskKind, string> = {
 	event: 'Eveniment'
 };
 
-export type VolunteerRole = 'owner' | 'admin' | 'volunteer';
+/**
+ * Organisation role (Robotyaga §4.1). The entity is still called a
+ * volunteer; `member` names the *role* (baseline participants), distinct
+ * from owner/administrator. Taskmaster derives from scope rows, not this.
+ */
+export type VolunteerRole = 'owner' | 'administrator' | 'member';
 
 export const ROLE_LABELS: Record<VolunteerRole, string> = {
 	owner: 'Proprietar',
-	admin: 'Administrator',
-	volunteer: 'Voluntar'
+	administrator: 'Administrator',
+	member: 'Membru'
 };
 
 export interface Volunteer {
@@ -84,7 +96,7 @@ export function volunteerName(v: Pick<Volunteer, 'firstName' | 'lastName' | 'id'
 
 /** Admins and owners share elevated permissions. */
 export function isAdmin(role: VolunteerRole): boolean {
-	return role === 'admin' || role === 'owner';
+	return role === 'administrator' || role === 'owner';
 }
 
 /** Human-friendly date in Romanian, or '—' for null. */
@@ -125,6 +137,16 @@ export interface Task {
 	parentId: number | null;
 	/** Coordination scope (projects), independent of the hierarchy. */
 	projectId: number | null;
+	/**
+	 * Author (Robotyaga §5) — separate from the root level. Null only for
+	 * legacy rows created before authorship was recorded and for ownerless
+	 * databases.
+	 */
+	createdBy: number | null;
+	/** Root level (Robotyaga §5): what defines the task's permissions. */
+	rootKind: TaskRootKind;
+	/** department/project id for scoped roots; null for global. */
+	rootId: number | null;
 	/** null = uncapped. */
 	neededAssignees: number | null;
 	requiresApproval: boolean;

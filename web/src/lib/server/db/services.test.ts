@@ -290,25 +290,25 @@ describe('volunteers & roles', () => {
 
 		const admin = await service.setRole(
 			dan.id,
-			'admin',
+			'administrator',
 			(await service.getVolunteerByTelegramId(1))!.id
 		);
-		expect(admin.role).toBe('admin');
+		expect(admin.role).toBe('administrator');
 
 		const eva = await service.upsertVolunteer({ telegramId: 3, firstName: 'Eva' });
-		const promoted = await service.setRole(eva.id, 'admin', admin.id);
-		expect(promoted.role).toBe('admin');
+		const promoted = await service.setRole(eva.id, 'administrator', admin.id);
+		expect(promoted.role).toBe('administrator');
 
-		const demoted = await service.setRole(eva.id, 'volunteer', admin.id);
-		expect(demoted.role).toBe('volunteer');
+		const demoted = await service.setRole(eva.id, 'member', admin.id);
+		expect(demoted.role).toBe('member');
 	});
 
 	it('admins cannot modify owners', async () => {
 		await service.bootstrapOwner(1);
 		const dan = await service.upsertVolunteer({ telegramId: 2, firstName: 'Dan' });
 		const ownerId = (await service.getVolunteerByTelegramId(1))!.id;
-		const admin = await service.setRole(dan.id, 'admin', ownerId);
-		await expect(service.setRole(ownerId, 'volunteer', admin.id)).rejects.toMatchObject({
+		const admin = await service.setRole(dan.id, 'administrator', ownerId);
+		await expect(service.setRole(ownerId, 'member', admin.id)).rejects.toMatchObject({
 			code: 'forbidden'
 		} satisfies Partial<ServiceError>);
 	});
@@ -316,14 +316,14 @@ describe('volunteers & roles', () => {
 	it('the last owner cannot be demoted', async () => {
 		await service.bootstrapOwner(1);
 		const ownerId = (await service.getVolunteerByTelegramId(1))!.id;
-		await expect(service.setRole(ownerId, 'volunteer', ownerId)).rejects.toMatchObject({
+		await expect(service.setRole(ownerId, 'member', ownerId)).rejects.toMatchObject({
 			code: 'forbidden'
 		} satisfies Partial<ServiceError>);
 	});
 
 	it('volunteers cannot change roles', async () => {
 		const dan = await service.upsertVolunteer({ telegramId: 2, firstName: 'Dan' });
-		await expect(service.setRole(dan.id, 'admin', dan.id)).rejects.toMatchObject({
+		await expect(service.setRole(dan.id, 'administrator', dan.id)).rejects.toMatchObject({
 			code: 'forbidden'
 		} satisfies Partial<ServiceError>);
 	});
@@ -534,7 +534,7 @@ describe('accounts', () => {
 		expect((await service.getVolunteer(dan.id))?.active).toBe(false);
 
 		// admin cannot touch owner
-		const admin = await service.setRole(dan.id, 'admin', ownerId);
+		const admin = await service.setRole(dan.id, 'administrator', ownerId);
 		await expect(service.setActive(ownerId, false, admin.id)).rejects.toMatchObject({
 			code: 'forbidden'
 		} satisfies Partial<ServiceError>);
@@ -1659,5 +1659,62 @@ describe('task source message reference', () => {
 		// web-created tasks carry no reference
 		const web = await service.createTask({ title: 'web' }, admin.id);
 		expect(web.sourceMessageId).toBeNull();
+	});
+});
+
+describe('robotyaga foundation — root level & authorship', () => {
+	let service: TaskService;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-root-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	async function owner() {
+		await service.bootstrapOwner(1);
+		return (await service.getVolunteerByTelegramId(1))!;
+	}
+
+	it('records the author and roots tasks by project', async () => {
+		const admin = await owner();
+		const project = await service.createProject({ title: 'Campanie' }, admin.id);
+
+		const plain = await service.createTask({ title: 'global' }, admin.id);
+		expect(plain.createdBy).toBe(admin.id);
+		expect(plain.rootKind).toBe('global');
+		expect(plain.rootId).toBeNull();
+
+		const rooted = await service.createTask(
+			{ title: 'în proiect', projectId: project.id },
+			admin.id
+		);
+		expect(rooted.rootKind).toBe('project');
+		expect(rooted.rootId).toBe(project.id);
+
+		// creation without a recorded actor stays honest (author unknown)
+		const actorless = await service.createTask({ title: 'fără autor' });
+		expect(actorless.createdBy).toBeNull();
+	});
+
+	it('keeps the root level in sync when the project changes', async () => {
+		const admin = await owner();
+		const project = await service.createProject({ title: 'Campanie' }, admin.id);
+		const task = await service.createTask({ title: 't' }, admin.id);
+		expect(task.rootKind).toBe('global');
+
+		const moved = await service.updateTask(task.id, admin.id, { projectId: project.id });
+		expect(moved.rootKind).toBe('project');
+		expect(moved.rootId).toBe(project.id);
+
+		const retitled = await service.updateTask(task.id, admin.id, { title: 'alt titlu' });
+		expect(retitled.rootKind).toBe('project'); // untouched when projectId absent
+		expect(retitled.rootId).toBe(project.id);
+
+		const unrooted = await service.updateTask(task.id, admin.id, { projectId: null });
+		expect(unrooted.rootKind).toBe('global');
+		expect(unrooted.rootId).toBeNull();
 	});
 });
