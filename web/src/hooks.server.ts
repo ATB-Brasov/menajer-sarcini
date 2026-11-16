@@ -11,12 +11,28 @@ import { setGroupMessenger } from '$lib/server/group-notifier';
 import { setUserMessenger } from '$lib/server/user-messenger';
 
 let started = false;
+let initPromise: Promise<void> | null = null;
 
 /**
  * Runs once at server startup (before listening), with dynamic env set.
  * Applies DB migrations, then starts the Telegram bot (long polling).
+ *
+ * Memoized on purpose: SvelteKit invokes it before the first request (which
+ * in dev is the first HTTP request only), while the vite dev server triggers
+ * it eagerly at startup — both calls must share one run. A failed boot is
+ * forgotten so the next caller can retry.
  */
-export async function init(): Promise<void> {
+export function init(): Promise<void> {
+	if (!initPromise) {
+		initPromise = initApp().catch((err) => {
+			initPromise = null;
+			throw err;
+		});
+	}
+	return initPromise;
+}
+
+async function initApp(): Promise<void> {
 	await runMigrations(env.DATABASE_URL ?? 'file:data/atbot.db', env.TURSO_AUTH_TOKEN);
 
 	const service = new TaskService(createDb());
