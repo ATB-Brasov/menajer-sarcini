@@ -238,6 +238,18 @@ export function canShareTask(actor: ActorContext, task: TaskRef): boolean {
 	return isOwner(actor) || administers(actor, task.rootId);
 }
 
+/**
+ * Assigning project LEADS is administrators' work (§7/§4.3): the owner or a
+ * linked administrator — with the unlinked-project transition, so any admin
+ * may seed the first leadership before the first department link makes D8
+ * strict. Leads themselves do NOT appoint other leads (the spec grants them
+ * only scope assignment); leaving is handled in the service (self-removal).
+ */
+export function canAssignProjectLead(actor: ActorContext, project: ProjectRef): boolean {
+	if (isOwner(actor)) return true;
+	return isAdministrator(actor) && adminLinked(actor, project);
+}
+
 /** Accepting a suggestion publishes it into the target (§5.1): the receiving
  * department's admins, or the project's lead — owner included. */
 export function canAcceptSuggestion(

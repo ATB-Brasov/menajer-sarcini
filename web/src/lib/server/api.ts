@@ -123,7 +123,12 @@ const projectSchema = z.object({
 const projectPatchSchema = z.object({
 	title: z.string().trim().min(1).max(200).optional(),
 	description: z.string().trim().max(2000).nullable().optional(),
-	status: z.enum(['active', 'archived']).optional()
+	status: z.enum(['active', 'archived']).optional(),
+	scope: z.enum(['global', 'department']).optional()
+});
+
+const projectDeptSchema = z.object({
+	departmentId: z.number().int().positive()
 });
 
 const departmentSchema = z.object({
@@ -273,6 +278,7 @@ export {
 	groupPatchSchema,
 	projectSchema,
 	projectPatchSchema,
+	projectDeptSchema,
 	departmentSchema,
 	departmentPatchSchema,
 	memberRefSchema,

@@ -34,9 +34,11 @@ import {
 	canDeleteDepartment,
 	canDeleteTask,
 	canEditDepartmentSettings,
+	canEditProject,
 	canEditTask,
 	canJoinProject,
 	canAcceptSuggestion,
+	canAssignProjectLead,
 	canCreateTag,
 	canSuggestTask,
 	canShareTask,
@@ -68,6 +70,7 @@ import type {
 	TaskStatus,
 	TaskSuggestion,
 	TaskShare,
+	ProjectScope,
 	TaskImportance,
 	NotificationOverride,
 	Tag,
@@ -1817,15 +1820,29 @@ export class TaskService {
 						.where(eq(projectMembers.memberId, volunteerId))
 				: Promise.resolve([] as { projectId: number }[])
 		]);
+		const context =
+			volunteerId !== undefined ? await this.loadActorContext(volunteerId) : undefined;
 		const tasksBy = new Map(taskCounts.map((t) => [t.projectId, t.count]));
 		const membersBy = new Map(memberCounts.map((m) => [m.projectId, m.count]));
 		const mine = new Set(myMemberships.map((m) => m.projectId));
-		return rows.map((r) => ({
-			...toProject(r),
-			taskCount: tasksBy.get(r.id) ?? 0,
-			followerCount: membersBy.get(r.id) ?? 0,
-			following: mine.has(r.id)
-		}));
+		const out: ProjectSummary[] = [];
+		for (const r of rows) {
+			// Join eligibility (D15/§7): dept-specific projects only accept
+			// members of their linked departments — the UI hides the button.
+			const ref = await this.loadProjectRef(r.id);
+			const canJoin =
+				context !== null && context !== undefined
+					? canJoinProject(context, { ...ref, scope: r.scope })
+					: false;
+			out.push({
+				...toProject(r),
+				taskCount: tasksBy.get(r.id) ?? 0,
+				followerCount: membersBy.get(r.id) ?? 0,
+				following: mine.has(r.id),
+				canJoin
+			});
+		}
+		return out;
 	}
 
 	async getProject(id: number): Promise<Project | null> {
@@ -1835,11 +1852,137 @@ export class TaskService {
 
 	async updateProject(
 		id: number,
-		patch: { title?: string; description?: string | null; status?: 'active' | 'archived' }
+		patch: {
+			title?: string;
+			description?: string | null;
+			status?: 'active' | 'archived';
+			scope?: ProjectScope;
+		},
+		actorId?: number
 	): Promise<Project> {
+		const [existing] = await this.db.select().from(projects).where(eq(projects.id, id));
+		if (!existing) throw new ServiceError('project_not_found', `Proiectul ${id} nu există`);
+
+		// With an actor: the engine decides (§4.3 "edit project data" —
+		// owner, linked admins, the lead; unlinked projects = transition).
+		if (actorId !== undefined) {
+			const actor = await this.loadActorContext(actorId);
+			if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+			const ref = await this.loadProjectRef(id);
+			if (!canEditProject(actor, ref))
+				throw new ServiceError('forbidden', 'Nu poți edita datele acestui proiect');
+		}
+
+		// A department-scoped project needs at least one linked department —
+		// zero links would make it unjoinable for everyone (§7).
+		if (patch.scope === 'department') {
+			const ref = await this.loadProjectRef(id);
+			if (ref.departmentIds.length === 0)
+				throw new ServiceError('invalid_target', 'Leagă mai întâi cel puțin un departament');
+		}
+
 		const [row] = await this.db.update(projects).set(patch).where(eq(projects.id, id)).returning();
-		if (!row) throw new ServiceError('project_not_found', `Proiectul ${id} nu există`);
 		return toProject(row);
+	}
+
+	/** Links a project to a department (§7 eligibility + the D8 flip). */
+	async linkProjectDepartment(
+		projectId: number,
+		departmentId: number,
+		actorId: number
+	): Promise<number[]> {
+		const actor = await this.loadActorContext(actorId);
+		if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+		const project = await this.getProject(projectId);
+		if (!project) throw new ServiceError('project_not_found', `Proiectul ${projectId} nu există`);
+		const ref = await this.loadProjectRef(projectId);
+		if (!canEditProject(actor, ref))
+			throw new ServiceError('forbidden', 'Nu poți modifica legăturile acestui proiect');
+		const [dept] = await this.db
+			.select({ id: departments.id })
+			.from(departments)
+			.where(eq(departments.id, departmentId));
+		if (!dept)
+			throw new ServiceError('department_not_found', `Departamentul ${departmentId} nu există`);
+
+		await this.db
+			.insert(projectDepartments)
+			.values({ projectId, departmentId })
+			.onConflictDoNothing();
+		return (await this.loadProjectRef(projectId)).departmentIds;
+	}
+
+	/** Unlinks a department; a dept-scoped project must keep at least one. */
+	async unlinkProjectDepartment(
+		projectId: number,
+		departmentId: number,
+		actorId: number
+	): Promise<number[]> {
+		const actor = await this.loadActorContext(actorId);
+		if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+		const project = await this.getProject(projectId);
+		if (!project) throw new ServiceError('project_not_found', `Proiectul ${projectId} nu există`);
+		const ref = await this.loadProjectRef(projectId);
+		if (!canEditProject(actor, ref))
+			throw new ServiceError('forbidden', 'Nu poți modifica legăturile acestui proiect');
+		if (!ref.departmentIds.includes(departmentId)) return ref.departmentIds; // idempotent
+		if (project.scope === 'department' && ref.departmentIds.length === 1)
+			throw new ServiceError(
+				'invalid_target',
+				'Proiectul departamental are nevoie de cel puțin un departament'
+			);
+
+		await this.db
+			.delete(projectDepartments)
+			.where(
+				and(
+					eq(projectDepartments.projectId, projectId),
+					eq(projectDepartments.departmentId, departmentId)
+				)
+			);
+		return (await this.loadProjectRef(projectId)).departmentIds;
+	}
+
+	/** Appoints a project lead (§7: administrators' work, D8-transition aware). */
+	async addProjectLead(projectId: number, memberId: number, actorId: number): Promise<Volunteer[]> {
+		const actor = await this.loadActorContext(actorId);
+		if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+		const project = await this.getProject(projectId);
+		if (!project) throw new ServiceError('project_not_found', `Proiectul ${projectId} nu există`);
+		const ref = await this.loadProjectRef(projectId);
+		if (!canAssignProjectLead(actor, ref))
+			throw new ServiceError(
+				'forbidden',
+				'Doar administratorii pot numi administratori de proiect'
+			);
+		const member = await this.getVolunteer(memberId);
+		if (!member) throw new ServiceError('volunteer_not_found', `Voluntarul ${memberId} nu există`);
+
+		await this.db.insert(projectLeads).values({ projectId, memberId }).onConflictDoNothing();
+		return this.listProjectLeads(projectId);
+	}
+
+	/** Removes a lead — owner/linked admins, or the lead leaving (§7). */
+	async removeProjectLead(
+		projectId: number,
+		memberId: number,
+		actorId: number
+	): Promise<Volunteer[]> {
+		const actor = await this.loadActorContext(actorId);
+		if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+		const project = await this.getProject(projectId);
+		if (!project) throw new ServiceError('project_not_found', `Proiectul ${projectId} nu există`);
+		const ref = await this.loadProjectRef(projectId);
+		if (actorId !== memberId && !canAssignProjectLead(actor, ref))
+			throw new ServiceError(
+				'forbidden',
+				'Doar administratorii pot schimba administratorii de proiect'
+			);
+
+		await this.db
+			.delete(projectLeads)
+			.where(and(eq(projectLeads.projectId, projectId), eq(projectLeads.memberId, memberId)));
+		return this.listProjectLeads(projectId);
 	}
 
 	/** Self-service project join (D15): eligibility per the project's scope. */
@@ -2951,6 +3094,17 @@ export class TaskService {
 			.from(projectMembers)
 			.innerJoin(volunteers, eq(projectMembers.memberId, volunteers.id))
 			.where(eq(projectMembers.projectId, projectId))
+			.orderBy(volunteers.id);
+		return rows.map((r) => toVolunteer(r.volunteer));
+	}
+
+	/** Project leads (§7) — who controls and staffs the project. */
+	async listProjectLeads(projectId: number): Promise<Volunteer[]> {
+		const rows = await this.db
+			.select({ volunteer: volunteers })
+			.from(projectLeads)
+			.innerJoin(volunteers, eq(projectLeads.memberId, volunteers.id))
+			.where(eq(projectLeads.projectId, projectId))
 			.orderBy(volunteers.id);
 		return rows.map((r) => toVolunteer(r.volunteer));
 	}

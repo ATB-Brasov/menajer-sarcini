@@ -454,6 +454,8 @@ export interface ProjectSummary extends Project {
 	taskCount: number;
 	followerCount: number;
 	following: boolean;
+	/** Join eligibility for the viewer (D15/§7) — false hides the button. */
+	canJoin: boolean;
 }
 
 /** One ledger entry: why a volunteer has the points they have. */

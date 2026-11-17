@@ -93,6 +93,9 @@
 					>
 						{project.title}
 					</a>
+					{#if project.scope === 'department'}
+						<span class="badge">pe departamente</span>
+					{/if}
 					{#if project.status === 'archived'}
 						<span class="badge">Arhivat</span>
 					{/if}
@@ -103,13 +106,29 @@
 				<div class="text-hint flex items-center gap-3 text-xs">
 					<span>{project.taskCount} sarcini</span>
 					<span>{project.followerCount} participanți</span>
-					<button
-						type="button"
-						class="btn-small ml-auto {project.following ? 'btn-secondary' : ''}"
-						onclick={() => toggleFollow(project.id, project.following)}
-					>
-						{project.following ? 'Renunță' : 'Participă'}
-					</button>
+					{#if project.following}
+						<button
+							type="button"
+							class="btn-small btn-secondary ml-auto"
+							onclick={() => toggleFollow(project.id, project.following)}
+						>
+							Renunță
+						</button>
+					{:else if project.canJoin}
+						<button
+							type="button"
+							class="btn-small ml-auto"
+							onclick={() => toggleFollow(project.id, project.following)}
+						>
+							Participă
+						</button>
+					{:else}
+						<span
+							class="text-hint ml-auto text-xs"
+							title="Acest proiect primește doar membrii departamentelor legate"
+							>doar departamente</span
+						>
+					{/if}
 				</div>
 			</li>
 		{/each}

@@ -17,6 +17,7 @@ import {
 	canLinkChat,
 	canModifyMember,
 	canShareTask,
+	canAssignProjectLead,
 	canSuggestTask,
 	canWriteDepartmentMembership,
 	isTaskmaster,
@@ -265,6 +266,20 @@ describe('permission engine — suggestions, tags, chats', () => {
 		// only dept-rooted tasks are shareable
 		expect(canShareTask(owner, globalTask)).toBe(false);
 		expect(canShareTask(owner, projectTask)).toBe(false);
+	});
+
+	it('lead assignment: owner + linked admins (transition covers unlinked projects)', () => {
+		// p1 is linked to dept 1; p2 is unlinked (pre-department era)
+		expect(canAssignProjectLead(owner, p1)).toBe(true);
+		expect(canAssignProjectLead(adminOfD1, p1)).toBe(true); // linked via dept 1
+		expect(canAssignProjectLead(adminBare, p1)).toBe(false); // admin, but no dept overlaps
+		expect(canAssignProjectLead(adminOfD2, p1)).toBe(false); // other dept
+		// unlinked project: any admin may seed the first leadership (transition)
+		expect(canAssignProjectLead(adminBare, p2)).toBe(true);
+		// plain members and leads never appoint leads
+		expect(canAssignProjectLead(stranger, p1)).toBe(false);
+		expect(canAssignProjectLead(leadOfP1, p1)).toBe(false);
+		expect(canAssignProjectLead(memberOfD1, p1)).toBe(false);
 	});
 
 	it('accepting a suggestion: receiving dept admins, project leads, owner (§5.1)', () => {

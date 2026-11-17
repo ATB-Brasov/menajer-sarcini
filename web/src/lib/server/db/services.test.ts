@@ -2992,3 +2992,154 @@ describe('tag governance (Robotyaga §8/D17)', () => {
 		expect(names).not.toContain('secretar');
 	});
 });
+
+describe('project governance (Robotyaga §7)', () => {
+	let service: TaskService;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-gov-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	async function setup() {
+		await service.bootstrapOwner(1);
+		const o = (await service.getVolunteerByTelegramId(1))!;
+		const admin = await service.upsertVolunteer({ telegramId: 77 });
+		await service.setRole(admin.id, 'administrator', o.id);
+		const member = await service.upsertVolunteer({ telegramId: 42 });
+		const dept = await service.createDepartment('Dezvoltare', o.id);
+		const project = await service.createProject({ title: 'Campanie' }, o.id);
+		return { o, admin, member, dept, project };
+	}
+
+	it('department scope requires a link; the engine gates scope edits', async () => {
+		const { o, admin, member, dept, project } = await setup();
+
+		await expect(
+			service.updateProject(project.id, { scope: 'department' }, o.id)
+		).rejects.toMatchObject({ code: 'invalid_target' } satisfies Partial<ServiceError>);
+
+		const ids = await service.linkProjectDepartment(project.id, dept.id, o.id);
+		expect(ids).toEqual([dept.id]);
+		const scoped = await service.updateProject(project.id, { scope: 'department' }, o.id);
+		expect(scoped.scope).toBe('department');
+
+		// join eligibility flips with the scope (§7/D15): outsiders refused
+		await expect(service.followProject(project.id, member.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+		await service.addDepartmentMember(dept.id, member.id, o.id);
+		await service.followProject(project.id, member.id); // dept member: eligible
+
+		// plain members never edit project data
+		await expect(
+			service.updateProject(project.id, { scope: 'global' }, member.id)
+		).rejects.toMatchObject({ code: 'forbidden' } satisfies Partial<ServiceError>);
+		// …the admin in no linked dept neither (strict side of D8)
+		await expect(
+			service.updateProject(project.id, { scope: 'global' }, admin.id)
+		).rejects.toMatchObject({ code: 'forbidden' } satisfies Partial<ServiceError>);
+	});
+
+	it('the first department link flips D8 from transition to strict for admins', async () => {
+		const { o, admin, member, dept, project } = await setup();
+
+		// unlinked (pre-department era): any admin edits project data
+		const renamed = await service.updateProject(project.id, { title: 'Redenumit' }, admin.id);
+		expect(renamed.title).toBe('Redenumit');
+		// …and may appoint the first leadership (transition) — to someone else,
+		// so the admin's own rights can be tested against the flip below
+		const seeded = await service.addProjectLead(project.id, member.id, admin.id);
+		expect(seeded.map((l) => l.id)).toContain(member.id);
+
+		// link it to a department the admin does NOT belong to → strict now
+		await service.linkProjectDepartment(project.id, dept.id, o.id);
+		await expect(
+			service.updateProject(project.id, { title: 'Iar' }, admin.id)
+		).rejects.toMatchObject({ code: 'forbidden' } satisfies Partial<ServiceError>);
+		await expect(service.addProjectLead(project.id, o.id, admin.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+
+		// the owner (lead + supremacy) keeps control
+		const ok = await service.updateProject(project.id, { title: 'Stabil' }, o.id);
+		expect(ok.title).toBe('Stabil');
+	});
+
+	it('unlinking: last link of a dept-scoped project is protected; links are idempotent', async () => {
+		const { o, dept, project } = await setup();
+
+		// double-link stays a single row
+		await service.linkProjectDepartment(project.id, dept.id, o.id);
+		expect(await service.linkProjectDepartment(project.id, dept.id, o.id)).toEqual([dept.id]);
+
+		await service.updateProject(project.id, { scope: 'department' }, o.id);
+		await expect(service.unlinkProjectDepartment(project.id, dept.id, o.id)).rejects.toMatchObject({
+			code: 'invalid_target'
+		} satisfies Partial<ServiceError>);
+
+		// scope back to global → the last link may go
+		await service.updateProject(project.id, { scope: 'global' }, o.id);
+		expect(await service.unlinkProjectDepartment(project.id, dept.id, o.id)).toEqual([]);
+		// unlinking again is a silent no-op
+		expect(await service.unlinkProjectDepartment(project.id, dept.id, o.id)).toEqual([]);
+	});
+
+	it('leads: administrators appoint, leads may leave but not replace each other', async () => {
+		const { o, admin, member, project } = await setup();
+
+		// owner appoints a plain member as lead
+		const leads = await service.addProjectLead(project.id, member.id, o.id);
+		expect(leads.map((l) => l.id)).toContain(member.id);
+		// duplicate appointment is idempotent
+		const again = await service.addProjectLead(project.id, member.id, o.id);
+		expect(again.filter((l) => l.id === member.id)).toHaveLength(1);
+
+		// plain members appoint nobody
+		await expect(service.addProjectLead(project.id, o.id, member.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+		// nonexistent targets fail loudly
+		await expect(service.addProjectLead(project.id, 9999, o.id)).rejects.toMatchObject({
+			code: 'volunteer_not_found'
+		} satisfies Partial<ServiceError>);
+
+		// the appointed lead may LEAVE (self-removal)…
+		const afterLeave = await service.removeProjectLead(project.id, member.id, member.id);
+		expect(afterLeave.map((l) => l.id)).not.toContain(member.id);
+		// …but leads never remove EACH OTHER — only owner/linked admins do
+		await service.addProjectLead(project.id, member.id, o.id);
+		await service.addProjectLead(project.id, admin.id, o.id);
+		await expect(service.removeProjectLead(project.id, admin.id, member.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+		expect(
+			(await service.removeProjectLead(project.id, member.id, o.id)).map((l) => l.id)
+		).not.toContain(member.id);
+	});
+
+	it('listProjects exposes canJoin per scope (eligibility, not power)', async () => {
+		const { o, member, dept, project } = await setup();
+
+		// global scope: anyone may join
+		let summary = (await service.listProjects(member.id)).find((p) => p.id === project.id)!;
+		expect(summary.canJoin).toBe(true);
+
+		await service.linkProjectDepartment(project.id, dept.id, o.id);
+		await service.updateProject(project.id, { scope: 'department' }, o.id);
+
+		// dept-scoped: only members of the linked dept — the owner is NOT a
+		// member (eligibility is not power; they grant themselves membership)
+		summary = (await service.listProjects(member.id)).find((p) => p.id === project.id)!;
+		expect(summary.canJoin).toBe(false);
+		await service.addDepartmentMember(dept.id, member.id, o.id);
+		summary = (await service.listProjects(member.id)).find((p) => p.id === project.id)!;
+		expect(summary.canJoin).toBe(true);
+		expect((await service.listProjects(o.id)).find((p) => p.id === project.id)!.canJoin).toBe(
+			false
+		);
+	});
+});

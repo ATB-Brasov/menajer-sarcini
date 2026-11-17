@@ -30,8 +30,8 @@ export const GET: RequestHandler = async ({ params, request, locals }) =>
 
 export const PATCH: RequestHandler = async ({ params, request, locals }) =>
 	handle(async () => {
-		await requireVolunteer(request, locals);
+		const actor = await requireVolunteer(request, locals);
 		const body = await parseBody(request, projectPatchSchema);
-		const project = await getService().updateProject(Number(params.id), body);
+		const project = await getService().updateProject(Number(params.id), body, actor.id);
 		return json(project);
 	});

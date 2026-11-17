@@ -301,8 +301,35 @@ export const api = {
 			`/api/projects/${id}`
 		),
 
-	updateProject: (id: number, patch: { title?: string; status?: 'active' | 'archived' }) =>
-		request<Project>(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+	updateProject: (
+		id: number,
+		patch: {
+			title?: string;
+			description?: string | null;
+			status?: 'active' | 'archived';
+			scope?: 'global' | 'department';
+		}
+	) => request<Project>(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+
+	linkProjectDepartment: (id: number, departmentId: number) =>
+		request<{ departmentIds: number[] }>(`/api/projects/${id}/departments`, {
+			method: 'PUT',
+			body: JSON.stringify({ departmentId })
+		}),
+
+	unlinkProjectDepartment: (id: number, departmentId: number) =>
+		request<{ departmentIds: number[] }>(`/api/projects/${id}/departments/${departmentId}`, {
+			method: 'DELETE'
+		}),
+
+	addProjectLead: (id: number, volunteerId: number) =>
+		request<Volunteer[]>(`/api/projects/${id}/leads`, {
+			method: 'PUT',
+			body: JSON.stringify({ volunteerId })
+		}),
+
+	removeProjectLead: (id: number, volunteerId: number) =>
+		request<Volunteer[]>(`/api/projects/${id}/leads/${volunteerId}`, { method: 'DELETE' }),
 
 	followProject: (id: number) =>
 		request<{ ok: boolean }>(`/api/projects/${id}/follow`, { method: 'POST' }),
