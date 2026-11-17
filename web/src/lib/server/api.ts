@@ -167,6 +167,12 @@ const overrideSetSchema = z
 	.object({ ...overrideTargetShape, mode: z.enum(['all', 'none']) })
 	.refine(overrideRefine, { message: 'Alege scopul și valoarea' });
 
+const tagCreateSchema = z.object({
+	name: z.string().trim().min(1).max(100),
+	scopeKind: z.enum(['global', 'department', 'project']),
+	scopeId: z.number().int().positive().nullable().optional()
+});
+
 const depSchema = z.object({
 	blockedById: z.number().int().positive()
 });
@@ -188,6 +194,7 @@ const ERROR_STATUS: Record<ServiceError['code'], number> = {
 	suggestion_exists: 409,
 	suggestion_not_found: 404,
 	invalid_target: 400,
+	tag_exists: 409,
 	project_not_found: 404,
 	project_archived: 409,
 	not_assignee: 403,
@@ -274,6 +281,7 @@ export {
 	shareSchema,
 	overrideTargetSchema,
 	overrideSetSchema,
+	tagCreateSchema,
 	depSchema,
 	promoteSchema
 };

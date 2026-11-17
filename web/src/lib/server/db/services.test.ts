@@ -1467,9 +1467,10 @@ describe('two-stream notification router (Robotyaga §9/§10/§5.3)', () => {
 
 		// visibility-wins: a member muted on the dept but 'all' on the task tag
 		await service.markNotificationsSent((await service.pendingNotifications()).map((n) => n.id));
+		// D17 already registered 'eticheta' when the owner created the tagged
+		// task — look the row up instead of inserting.
 		const registry = await client.execute(
-			`INSERT INTO tags (org_id, name, scope_kind, scope_id, created_at)
-			 VALUES (1, 'eticheta', 'global', 0, '2026-01-01T00:00:00.000Z') RETURNING id`
+			`SELECT id FROM tags WHERE name = 'eticheta' AND scope_kind = 'global'`
 		);
 		const tagId = Number(registry.rows[0].id);
 		await addOverride(mC.id, 'tag', tagId, 'none'); // none on tag + all on dept
@@ -2824,5 +2825,170 @@ describe('notification preferences (Robotyaga §8/§9)', () => {
 		await expect(
 			service.setNotificationOverride({ scopeKind: 'tag', tag: 'necunoscută' }, null, m.id)
 		).resolves.toEqual([]);
+	});
+});
+
+describe('tag governance (Robotyaga §8/D17)', () => {
+	let service: TaskService;
+	let client: ReturnType<typeof createClient>;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-tags-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	async function owner() {
+		await service.bootstrapOwner(1);
+		return (await service.getVolunteerByTelegramId(1))!;
+	}
+
+	it('createTag: global for admins, dept tags only for that dept own admins (D17)', async () => {
+		const o = await owner();
+		const admin = await service.upsertVolunteer({ telegramId: 77 });
+		await service.setRole(admin.id, 'administrator', o.id);
+		const other = await service.upsertVolunteer({ telegramId: 78 });
+		await service.setRole(other.id, 'administrator', o.id);
+		const member = await service.upsertVolunteer({ telegramId: 42 });
+
+		// global: admins yes, members no
+		const g = await service.createTag({ name: 'nuntă', scopeKind: 'global' }, admin.id);
+		expect(g.scopeKind).toBe('global');
+		expect(g.scopeId).toBe(0);
+		await expect(
+			service.createTag({ name: 'nuntă2', scopeKind: 'global' }, member.id)
+		).rejects.toMatchObject({ code: 'forbidden' } satisfies Partial<ServiceError>);
+
+		// dept tags: only that dept own admin (other admin excluded)
+		const dept = await service.createDepartment('Dezvoltare', o.id);
+		await service.addDepartmentMember(dept.id, admin.id, o.id);
+		const d = await service.createTag(
+			{ name: 'oncall', scopeKind: 'department', scopeId: dept.id },
+			admin.id
+		);
+		expect(d.scopeKind).toBe('department');
+		expect(d.scopeId).toBe(dept.id);
+		await expect(
+			service.createTag({ name: 'oncall2', scopeKind: 'department', scopeId: dept.id }, other.id)
+		).rejects.toMatchObject({ code: 'forbidden' } satisfies Partial<ServiceError>);
+		await expect(
+			service.createTag({ name: 'x', scopeKind: 'department', scopeId: 9999 }, admin.id)
+		).rejects.toMatchObject({ code: 'department_not_found' } satisfies Partial<ServiceError>);
+
+		// duplicates are per scope: same name at another scope is fine
+		await expect(
+			service.createTag({ name: 'nuntă', scopeKind: 'department', scopeId: dept.id }, admin.id)
+		).resolves.toMatchObject({ name: 'nuntă' });
+		await expect(
+			service.createTag({ name: 'nuntă', scopeKind: 'global' }, admin.id)
+		).rejects.toMatchObject({ code: 'tag_exists' } satisfies Partial<ServiceError>);
+	});
+
+	it('createTag: project tags for the lead; archived projects rejected', async () => {
+		const o = await owner();
+		const lead = await service.upsertVolunteer({ telegramId: 42 });
+		const project = await service.createProject({ title: 'Campanie' }, o.id);
+		// creator is auto-seeded as lead; make a plain member the lead instead
+		await client.execute(`DELETE FROM project_leads WHERE project_id = ${project.id}`);
+		await client.execute(
+			`INSERT INTO project_leads (project_id, member_id, created_at) VALUES (${project.id}, ${lead.id}, '2026-01-01T00:00:00.000Z')`
+		);
+
+		const t = await service.createTag(
+			{ name: 'buget', scopeKind: 'project', scopeId: project.id },
+			lead.id
+		);
+		expect(t.scopeKind).toBe('project');
+		await expect(
+			service.createTag({ name: 'x', scopeKind: 'project', scopeId: 9999 }, lead.id)
+		).rejects.toMatchObject({ code: 'project_not_found' } satisfies Partial<ServiceError>);
+		await service.updateProject(project.id, { status: 'archived' });
+		await expect(
+			service.createTag({ name: 'y', scopeKind: 'project', scopeId: project.id }, o.id)
+		).rejects.toMatchObject({ code: 'project_archived' } satisfies Partial<ServiceError>);
+	});
+
+	it('creatableTagScopes mirrors the engine per actor', async () => {
+		const o = await owner();
+		const admin = await service.upsertVolunteer({ telegramId: 77 });
+		await service.setRole(admin.id, 'administrator', o.id);
+		const member = await service.upsertVolunteer({ telegramId: 42 });
+		const deptA = await service.createDepartment('A', o.id);
+		const deptB = await service.createDepartment('B', o.id);
+		await service.addDepartmentMember(deptA.id, admin.id, o.id);
+		const project = await service.createProject({ title: 'Campanie' }, o.id);
+		await client.execute(
+			`INSERT INTO project_leads (project_id, member_id, created_at) VALUES (${project.id}, ${member.id}, '2026-01-01T00:00:00.000Z')`
+		);
+
+		// owner: everything
+		const ownerScopes = (await service.creatableTagScopes(o.id)).map((s) => s.value);
+		expect(ownerScopes).toEqual([
+			'global',
+			`department:${deptA.id}`,
+			`department:${deptB.id}`,
+			`project:${project.id}`
+		]);
+
+		// admin: global + own dept — plus the unlinked project via the D8
+		// transition rule (admins keep rights on projects until dept links exist)
+		const adminScopes = (await service.creatableTagScopes(admin.id)).map((s) => s.value);
+		expect(adminScopes).toEqual(['global', `department:${deptA.id}`, `project:${project.id}`]);
+
+		// plain member who leads the project: only that project
+		const memberScopes = (await service.creatableTagScopes(member.id)).map((s) => s.value);
+		expect(memberScopes).toEqual([`project:${project.id}`]);
+	});
+
+	it('listTagsWithStats resolves scope titles and follower counts', async () => {
+		const o = await owner();
+		const follower = await service.upsertVolunteer({ telegramId: 42 });
+		const dept = await service.createDepartment('Dezvoltare', o.id);
+		await service.createTag({ name: 'globală', scopeKind: 'global' }, o.id);
+		await service.createTag({ name: 'oncall', scopeKind: 'department', scopeId: dept.id }, o.id);
+		await service.setNotificationOverride({ scopeKind: 'tag', tag: 'globală' }, 'all', follower.id);
+
+		const stats = await service.listTagsWithStats();
+		const glob = stats.find((t) => t.name === 'globală')!;
+		const deptTag = stats.find((t) => t.name === 'oncall')!;
+		expect(glob.scopeKind).toBe('global');
+		expect(glob.scopeName).toBeNull();
+		expect(glob.followers).toBe(1);
+		expect(deptTag.scopeKind).toBe('department');
+		expect(deptTag.scopeName).toBe('Dezvoltare');
+		expect(deptTag.followers).toBe(0);
+	});
+
+	it('admin task writes auto-register global tags; scoped taskmasters do not (D17)', async () => {
+		const o = await owner();
+		const admin = await service.upsertVolunteer({ telegramId: 77 });
+		await service.setRole(admin.id, 'administrator', o.id);
+
+		// admin createTask + updateTask register names
+		const t = await service.createTask(
+			{ title: 'vânătoare', tags: ['vânătoare', 'rare'] },
+			admin.id
+		);
+		let names = (await service.listTags()).map((x) => x.name);
+		expect(names).toEqual(expect.arrayContaining(['vânătoare', 'rare']));
+		await service.updateTask(t.id, admin.id, { tags: ['vânătoare', 'plus', 'altceva'] });
+		names = (await service.listTags()).map((x) => x.name);
+		expect(names).toEqual(expect.arrayContaining(['plus', 'altceva']));
+
+		// a scoped taskmaster's tags store on the task but never the registry
+		const master = await service.upsertVolunteer({ telegramId: 42 });
+		const project = await service.createProject({ title: 'Campanie' }, o.id);
+		await client.execute(
+			`INSERT INTO taskmaster_scopes (member_id, scope_kind, scope_id, created_at) VALUES (${master.id}, 'project', ${project.id}, '2026-01-01T00:00:00.000Z')`
+		);
+		const scoped = await service.createTask(
+			{ title: 'secretar', projectId: project.id, tags: ['secretar'] },
+			master.id
+		);
+		expect(scoped.tags).toEqual(['secretar']);
+		names = (await service.listTags()).map((x) => x.name);
+		expect(names).not.toContain('secretar');
 	});
 });

@@ -125,9 +125,12 @@
 
 <div class="flex items-center justify-between pt-2 pb-3">
 	<h1 class="text-xl font-bold">Toate sarcinile</h1>
-	{#if me !== null && isAdmin(me.role)}
-		<a class="text-tg-link no-underline text-sm" href={resolve('/cos')}>Coș de gunoi</a>
-	{/if}
+	<div class="flex items-center gap-3 text-sm">
+		<a class="text-tg-link no-underline" href={resolve('/etichete')}>Etichete</a>
+		{#if me !== null && isAdmin(me.role)}
+			<a class="text-tg-link no-underline" href={resolve('/cos')}>Coș de gunoi</a>
+		{/if}
+	</div>
 </div>
 
 <!-- Suggestion flow (§5.1/D9): these tasks are hidden from every list —

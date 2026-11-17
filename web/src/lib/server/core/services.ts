@@ -37,6 +37,7 @@ import {
 	canEditTask,
 	canJoinProject,
 	canAcceptSuggestion,
+	canCreateTag,
 	canSuggestTask,
 	canShareTask,
 	isOwner,
@@ -70,6 +71,8 @@ import type {
 	TaskImportance,
 	NotificationOverride,
 	Tag,
+	TagStats,
+	TagScopeOption,
 	Volunteer
 } from '$lib/types';
 import {
@@ -105,6 +108,7 @@ export class ServiceError extends Error {
 			| 'suggestion_exists'
 			| 'suggestion_not_found'
 			| 'invalid_target'
+			| 'tag_exists'
 			| 'project_not_found'
 			| 'project_archived'
 			| 'approval_required'
@@ -846,6 +850,9 @@ export class TaskService {
 				throw new ServiceError('forbidden', 'Nu ai dreptul să creezi sarcini la acest nivel');
 		}
 
+		// D17: owner/admin task writes register their tag names globally.
+		await this.ensureGlobalTags(tags ?? [], actorId);
+
 		const points = computeWorth(input.importance ?? 'normal', bonus);
 		const [row] = await this.db
 			.insert(tasks)
@@ -903,6 +910,9 @@ export class TaskService {
 
 		if (patch.parentId !== undefined && patch.parentId !== null)
 			await this.assertSubtaskDepth(id, patch.parentId);
+
+		// D17: owner/admin tag edits register the names globally (idempotent).
+		if (patch.tags !== undefined) await this.ensureGlobalTags(patch.tags ?? [], actorId);
 
 		const [row] = await this.db
 			.update(tasks)
@@ -2698,6 +2708,138 @@ export class TaskService {
 				});
 		}
 		return this.listMyOverrides(volunteerId);
+	}
+
+	// --- tag governance (Robotyaga §8, D17) ---
+
+	/** Registry rows with scope titles + follower counts (governance page). */
+	async listTagsWithStats(): Promise<TagStats[]> {
+		const [rows, followRows, depts, projs] = await Promise.all([
+			this.db.select().from(tags).orderBy(tags.name),
+			this.db
+				.select()
+				.from(notificationOverrides)
+				.where(eq(notificationOverrides.scopeKind, 'tag')),
+			this.db.select({ id: departments.id, name: departments.name }).from(departments),
+			this.db.select({ id: projects.id, title: projects.title }).from(projects)
+		]);
+		const deptNames = new Map(depts.map((d) => [d.id, d.name]));
+		const projNames = new Map(projs.map((p) => [p.id, p.title]));
+		const counts = new Map<number, number>();
+		for (const o of followRows) counts.set(o.scopeId, (counts.get(o.scopeId) ?? 0) + 1);
+		return rows.map((r) => ({
+			...r,
+			scopeName:
+				r.scopeKind === 'department'
+					? (deptNames.get(r.scopeId) ?? null)
+					: r.scopeKind === 'project'
+						? (projNames.get(r.scopeId) ?? null)
+						: null,
+			followers: counts.get(r.id) ?? 0
+		}));
+	}
+
+	/** The scopes THIS actor may create tags in (engine `canCreateTag`). */
+	async creatableTagScopes(actorId: number): Promise<TagScopeOption[]> {
+		const actor = await this.loadActorContext(actorId);
+		if (!actor) return [];
+		const out: TagScopeOption[] = [];
+		if (canCreateTag(actor, { kind: 'global', id: 0 }))
+			out.push({ value: 'global', label: 'Global' });
+		const [depts, projects] = await Promise.all([this.listDepartments(), this.listProjects()]);
+		for (const d of depts) {
+			if (canCreateTag(actor, { kind: 'department', id: d.id }))
+				out.push({ value: `department:${d.id}`, label: `Departament: ${d.name}` });
+		}
+		for (const p of projects) {
+			if (p.status !== 'active') continue;
+			const ref = await this.loadProjectRef(p.id);
+			if (canCreateTag(actor, { kind: 'project', id: p.id }, ref))
+				out.push({ value: `project:${p.id}`, label: `Proiect: ${p.title}` });
+		}
+		return out;
+	}
+
+	/**
+	 * Creates a registry tag (D17): engine-gated — global for any admin,
+	 * department tags for that dept own admins, project tags for its
+	 * lead/linked admins — and unique per (scope, name).
+	 */
+	async createTag(
+		input: {
+			name: string;
+			scopeKind: 'global' | 'department' | 'project';
+			scopeId?: number | null;
+		},
+		actorId: number
+	): Promise<Tag> {
+		const actor = await this.loadActorContext(actorId);
+		if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+		const name = input.name.trim();
+		if (!name) throw new ServiceError('invalid_target', 'Numele etichetei lipsește');
+
+		let scopeId = 0;
+		let projectRef: ProjectRef | undefined;
+		if (input.scopeKind === 'department') {
+			if (input.scopeId == null) throw new ServiceError('invalid_target', 'Alege departamentul');
+			const [d] = await this.db
+				.select({ id: departments.id })
+				.from(departments)
+				.where(eq(departments.id, input.scopeId));
+			if (!d)
+				throw new ServiceError('department_not_found', `Departamentul ${input.scopeId} nu există`);
+			scopeId = input.scopeId;
+		} else if (input.scopeKind === 'project') {
+			if (input.scopeId == null) throw new ServiceError('invalid_target', 'Alege proiectul');
+			const p = await this.getProject(input.scopeId);
+			if (!p) throw new ServiceError('project_not_found', `Proiectul ${input.scopeId} nu există`);
+			if (p.status !== 'active')
+				throw new ServiceError(
+					'project_archived',
+					'Proiectul e arhivat — eticheta nu îl poate ținti'
+				);
+			scopeId = input.scopeId;
+			projectRef = await this.loadProjectRef(p.id);
+		}
+		if (!canCreateTag(actor, { kind: input.scopeKind, id: scopeId }, projectRef))
+			throw new ServiceError('forbidden', 'Nu poți crea etichete pentru acest scop');
+
+		const [dup] = await this.db
+			.select({ id: tags.id })
+			.from(tags)
+			.where(
+				and(eq(tags.name, name), eq(tags.scopeKind, input.scopeKind), eq(tags.scopeId, scopeId))
+			);
+		if (dup) throw new ServiceError('tag_exists', `Eticheta «${name}» există deja pentru acest scop`); // prettier-ignore
+
+		const [row] = await this.db
+			.insert(tags)
+			.values({ name, scopeKind: input.scopeKind, scopeId })
+			.returning();
+		return {
+			id: row.id,
+			name: row.name,
+			scopeKind: row.scopeKind,
+			scopeId: row.scopeId
+		};
+	}
+
+	/**
+	 * D17 (task side): when an OWNER/ADMIN's task write introduces tag names,
+	 * they land in the global registry — "auto-create on first use". Scoped
+	 * taskmasters never populate the registry: their tags deliver by name but
+	 * stay unfollowable until an admin (or the governance page) registers them.
+	 */
+	private async ensureGlobalTags(names: string[], actorId: number | undefined): Promise<void> {
+		if (actorId === undefined || names.length === 0) return;
+		const actor = await this.loadActorContext(actorId);
+		if (!actor || !canCreateTag(actor, { kind: 'global', id: 0 })) return;
+		for (const name of names) {
+			await this.db
+				.insert(tags)
+				.values({ name, scopeKind: 'global', scopeId: 0 })
+				.onConflictDoNothing();
+		}
 	}
 
 	/** Queues "task got an assignee" to every follower except the assignee and actor. */

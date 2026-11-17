@@ -225,6 +225,21 @@ export interface Tag {
 	scopeId: number;
 }
 
+/** Registry tag with display stats for the governance page (§8/D17). */
+export interface TagStats extends Tag {
+	/** Resolved scope title (department/project name); null for global. */
+	scopeName: string | null;
+	/** Members with an override on this tag row. */
+	followers: number;
+}
+
+/** One allowed tag-creation scope for the current actor (canCreateTag). */
+export interface TagScopeOption {
+	/** "global" | "department:<id>" | "project:<id>" */
+	value: string;
+	label: string;
+}
+
 /**
  * One member's per-scope notification override (Robotyaga §9):
  * `all` = every importance, `none` = silence. Absence = the default

@@ -24,6 +24,7 @@ import {
 	type TaskShare,
 	type NotificationOverride,
 	type Tag,
+	type TagStats,
 	type Volunteer,
 	type VolunteerRole
 } from '$lib/types';
@@ -207,6 +208,12 @@ export const api = {
 
 	listTags: () => request<Tag[]>('/api/tags'),
 
+	createTag: (input: {
+		name: string;
+		scopeKind: 'global' | 'department' | 'project';
+		scopeId?: number;
+	}) => request<Tag>('/api/tags', { method: 'POST', body: JSON.stringify(input) }),
+
 	me: () => request<Volunteer>('/api/me'),
 
 	listVolunteers: () => request<Volunteer[]>('/api/volunteers'),
@@ -375,6 +382,8 @@ export {
 	type Department,
 	type ChatLinkKind,
 	type ChatMemberProfile,
-	type DashboardSummary
+	type DashboardSummary,
+	type Tag,
+	type TagStats
 };
 export type { Task, TaskDetail, TaskListItem, TaskStatus, Note, Volunteer, VolunteerRole };
