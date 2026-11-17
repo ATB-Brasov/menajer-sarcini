@@ -39,6 +39,14 @@ export type TaskImportance = (typeof taskImportances)[number];
 export const taskKinds = ['task', 'event'] as const;
 export type TaskKind = (typeof taskKinds)[number];
 
+/**
+ * Task lifecycle (Robotyaga §5.1/D10): `stale` marks a task whose suggestion
+ * was rejected — visible only to its suggester and receiver until it is
+ * edited and resuggested (→ pending) or trashed. Not claimable/remindable.
+ */
+export const taskStatuses = ['idle', 'working', 'canceled', 'finished', 'stale'] as const;
+export type TaskStatus = (typeof taskStatuses)[number];
+
 export const taskRecurrences = ['none', 'weekly', 'monthly'] as const;
 export type TaskRecurrence = (typeof taskRecurrences)[number];
 
@@ -144,9 +152,7 @@ export const tasks = sqliteTable(
 		globalVisible: integer('global_visible', { mode: 'boolean' }).notNull().default(false),
 		title: text('title').notNull(),
 		description: text('description'),
-		status: text('status', { enum: ['idle', 'working', 'canceled', 'finished'] })
-			.notNull()
-			.default('idle'),
+		status: text('status', { enum: taskStatuses }).notNull().default('idle'),
 		// Stored worth (base + bonus) while open; overwritten with the final
 		// award (worth + early bonus) at finish.
 		points: integer('points').notNull().default(1),

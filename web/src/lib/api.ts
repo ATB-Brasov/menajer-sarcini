@@ -19,6 +19,8 @@ import {
 	type TaskDetail,
 	type TaskListItem,
 	type TaskStatus,
+	type TaskRootKind,
+	type TaskSuggestion,
 	type Volunteer,
 	type VolunteerRole
 } from '$lib/types';
@@ -100,6 +102,21 @@ export const api = {
 	claimTask: (id: number) => request<Task>(`/api/tasks/${id}/accept`, { method: 'POST' }),
 
 	raiseHand: (id: number) => request<{ ok: boolean }>(`/api/tasks/${id}/hand`, { method: 'POST' }),
+
+	suggestTask: (id: number, targetKind: TaskRootKind, targetId: number) =>
+		request<TaskSuggestion>(`/api/tasks/${id}/suggest`, {
+			method: 'POST',
+			body: JSON.stringify({ targetKind, targetId })
+		}),
+
+	decideSuggestion: (id: number, accept: boolean) =>
+		request<Task>(`/api/tasks/${id}/suggestion`, {
+			method: 'POST',
+			body: JSON.stringify({ accept })
+		}),
+
+	listSuggestions: () =>
+		request<{ suggestion: TaskSuggestion; task: TaskListItem }[]>('/api/suggestions'),
 
 	listCandidates: (id: number) => request<Volunteer[]>(`/api/tasks/${id}/candidates`),
 

@@ -2,14 +2,16 @@
 	import { resolve } from '$app/paths';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { onMount, tick } from 'svelte';
-	import { api, STATUS_LABELS, volunteerName, isAdmin } from '$lib/api';
+	import { api, STATUS_LABELS, volunteerName, isAdmin, type Department } from '$lib/api';
 	import {
 		KIND_LABELS,
 		TRASH_RETENTION_LABEL,
 		IMPORTANCE_LABELS,
 		formatDateTime,
 		pointsBreakdown,
-		type TaskListItem
+		type ProjectSummary,
+		type TaskListItem,
+		type TaskRootKind
 	} from '$lib/types';
 	import { haptic } from '$lib/telegram';
 
@@ -69,9 +71,8 @@
 			: []
 	);
 
-	// The "···" menu holds the secondary actions: edit (admin), blocking and
-	// subtask creation. Visible only when at least one action applies.
-	const showMenu = $derived(Boolean(task) && (canEdit || blockerCandidates.length > 0));
+	// The "···" menu holds the secondary actions: edit (admin), blocking,
+	// subtask creation and suggesting — declared with the suggestion helpers.
 
 	// An admin can force-finish a task nobody has claimed yet. That's a valid
 	// override, but it's not the primary path, so it shouldn't compete visually
@@ -278,6 +279,81 @@
 			new Date(task.deadline).getTime() < Date.now()
 	);
 
+	// --- suggestion flow (§5.1) ---
+	let showSuggestPicker = $state(false);
+	let suggestSel = $state('');
+	let deptOpts = $state<Department[]>([]);
+	let projOpts = $state<ProjectSummary[]>([]);
+
+	/** Suggesters are owner/administrators; only unpublished-flow states. */
+	const canSuggest = $derived(
+		me !== null &&
+			isAdmin(me.role) &&
+			task !== null &&
+			task.suggestion === null &&
+			(task.status === 'idle' || task.status === 'stale')
+	);
+
+	/* Visibility (D9) only lets the suggester and the receivers load this
+	 * page — so everyone but the suggester is a decision-side viewer. */
+	const canDecide = $derived(
+		task?.suggestion?.status === 'pending' && me !== null && task.suggestion.suggestedBy !== me.id
+	);
+
+	const showMenu = $derived(
+		Boolean(task) && (canEdit || canSuggest || blockerCandidates.length > 0)
+	);
+
+	async function openSuggestPicker() {
+		menuOpen = false;
+		showSuggestPicker = true;
+		if (deptOpts.length === 0 && projOpts.length === 0) {
+			try {
+				const [d, p] = await Promise.all([api.listDepartments(), api.listProjects()]);
+				deptOpts = d;
+				projOpts = p.filter((x) => x.status === 'active');
+			} catch {
+				/* picker still renders; empty lists explain themselves */
+			}
+		}
+		await tick();
+	}
+
+	async function sendSuggestion() {
+		if (!task || !suggestSel || busy) return;
+		const [kind, idStr] = suggestSel.split(':') as [TaskRootKind, string];
+		busy = true;
+		error = null;
+		try {
+			await api.suggestTask(task.id, kind, Number(idStr));
+			haptic('success');
+			showSuggestPicker = false;
+			suggestSel = '';
+			await invalidateAll();
+		} catch (e) {
+			haptic('error');
+			error = e instanceof Error ? e.message : String(e);
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function decide(accept: boolean) {
+		if (!task || busy) return;
+		busy = true;
+		error = null;
+		try {
+			await api.decideSuggestion(task.id, accept);
+			haptic(accept ? 'success' : 'warning');
+			await invalidateAll();
+		} catch (e) {
+			haptic('error');
+			error = e instanceof Error ? e.message : String(e);
+		} finally {
+			busy = false;
+		}
+	}
+
 	const menuItem =
 		'border-tg-separator bg-tg-section text-tg-text block w-full cursor-pointer border-b px-3.5 py-2.5 text-left text-[13px] no-underline last:border-b-0';
 </script>
@@ -307,6 +383,9 @@
 			>
 				{#if canEdit}
 					<a class={menuItem} href={resolve(`/tasks/${task.id}/edit`)}>Editează sarcina</a>
+				{/if}
+				{#if canSuggest}
+					<button class={menuItem} onclick={openSuggestPicker}>Sugerează către…</button>
 				{/if}
 				{#if blockerCandidates.length > 0}
 					<button class={menuItem} onclick={openBlockerPicker}>Blochează pe…</button>
@@ -346,7 +425,7 @@
 				? 'badge-working'
 				: task.status === 'finished'
 					? 'badge-finished'
-					: task.status === 'canceled'
+					: task.status === 'canceled' || task.status === 'stale'
 						? 'badge-canceled'
 						: ''}">{STATUS_LABELS[task.status]}</span
 		>
@@ -478,6 +557,74 @@
 		</details>
 	{/if}
 
+	<!-- Suggestion flow (§5.1): the task is hidden from all lists while the
+		receiver decides; only suggester + receivers can even load this page. -->
+	{#if task.suggestion}
+		<div class="bg-tg-secondary mb-4 rounded-[10px] p-3 text-sm">
+			{#if task.suggestion.status === 'pending'}
+				<p>
+					Sugestie de transfer către
+					<strong>«{task.suggestion.targetName ?? `#${task.suggestion.targetId}`}»</strong>
+					<span class="text-hint">
+						· {task.suggestion.targetKind === 'department' ? 'departament' : 'proiect'}
+					</span>
+				</p>
+				{#if me && task.suggestion.suggestedBy === me.id}
+					<p class="text-hint pt-1 text-xs">
+						În așteptarea deciziei destinatarului — sarcina e ascunsă din liste până atunci.
+					</p>
+				{:else if canDecide}
+					<div class="flex gap-2 pt-2">
+						<button class="btn-small flex-1" disabled={busy} onclick={() => decide(true)}>
+							Acceptă
+						</button>
+						<button
+							class="btn-small bg-tg-secondary text-tg-danger flex-1"
+							disabled={busy}
+							onclick={() => decide(false)}>Respinge</button
+						>
+					</div>
+				{/if}
+			{:else}
+				<p>
+					<strong>Sugestie respinsă</strong> către «{task.suggestion.targetName ??
+						`#${task.suggestion.targetId}`}» — editează și sugerează din nou, sau șterge sarcina.
+				</p>
+			{/if}
+		</div>
+	{/if}
+
+	{#if showSuggestPicker}
+		<div class="bg-tg-secondary mb-4 rounded-[10px] p-3">
+			<p class="text-hint pb-2 text-xs">
+				Sarcina devine vizibilă în destinație doar după ce primitorul acceptă; până atunci o văd
+				doar tu și el.
+			</p>
+			<div class="flex gap-2">
+				<select class="min-w-0 flex-1" bind:value={suggestSel}>
+					<option value="">Alege destinația…</option>
+					{#each deptOpts as d (d.id)}
+						<option value="department:{d.id}">Departament: {d.name}</option>
+					{/each}
+					{#each projOpts as p (p.id)}
+						<option value="project:{p.id}">Proiect: {p.title}</option>
+					{/each}
+					{#if deptOpts.length === 0 && projOpts.length === 0}
+						<option value="">(niciun departament/proiect disponibil)</option>
+					{/if}
+				</select>
+				<button class="btn-small" disabled={busy || !suggestSel} onclick={sendSuggestion}>
+					Trimite sugestia
+				</button>
+				<button
+					type="button"
+					class="btn-small btn-secondary"
+					onclick={() => (showSuggestPicker = false)}>Renunță</button
+				>
+			</div>
+		</div>
+	{/if}
+
 	{#if error}
 		<p class="text-danger pb-2">{error}</p>
 	{/if}
@@ -489,9 +636,9 @@
 	-->
 	{#if task.status !== 'finished' && task.status !== 'canceled'}
 		<div class="mb-4 flex flex-col gap-2">
-			{#if !isAssignee && !canEdit && task.requiresApproval}
+			{#if task.suggestion === null && !isAssignee && !canEdit && task.requiresApproval}
 				<button class="w-full py-3" onclick={raiseHand} disabled={busy}>Mă ofer</button>
-			{:else if !isAssignee}
+			{:else if task.suggestion === null && !isAssignee}
 				<!-- Events recruit participants, not responsibles -->
 				<button class="w-full py-3" onclick={claim} disabled={busy}>
 					{task.kind === 'event' ? 'Particip' : 'Acceptă sarcina'}

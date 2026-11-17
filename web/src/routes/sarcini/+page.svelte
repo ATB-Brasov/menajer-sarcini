@@ -4,6 +4,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import TaskCard from '$lib/components/TaskCard.svelte';
 	import TaskListControls from '$lib/components/TaskListControls.svelte';
+	import { haptic } from '$lib/telegram';
 	import {
 		compareTasks,
 		SORT_DEFAULT_DIR,
@@ -17,7 +18,26 @@
 	let tasks = $derived(data.tasks);
 	let me = $derived(data.volunteer);
 	let candidateTaskIds = $derived(data.candidateTaskIds);
+	let suggestions = $derived(data.suggestions);
 	let error = $state<string | null>(null);
+
+	/** Receiver-side decision from the suggestion list (§5.1). */
+	async function decideSugg(taskId: number, accept: boolean) {
+		if (busySugg) return;
+		busySugg = true;
+		error = null;
+		try {
+			await api.decideSuggestion(taskId, accept);
+			haptic(accept ? 'success' : 'warning');
+			await invalidateAll();
+		} catch (e) {
+			haptic('error');
+			error = e instanceof Error ? e.message : String(e);
+		} finally {
+			busySugg = false;
+		}
+	}
+	let busySugg = $state(false);
 
 	// The four classic filters, for oversight/browsing (the dashboard covers
 	// the "what should I do next" flow with its own split).
@@ -109,6 +129,45 @@
 		<a class="text-tg-link no-underline text-sm" href={resolve('/cos')}>Coș de gunoi</a>
 	{/if}
 </div>
+
+<!-- Suggestion flow (§5.1/D9): these tasks are hidden from every list —
+	this section is the only place they surface, for suggester + receivers. -->
+{#if suggestions.length > 0}
+	<section class="mb-4">
+		<h2 class="text-tg-hint pb-2 text-sm font-semibold">Sugestii ({suggestions.length})</h2>
+		<ul>
+			{#each suggestions as { suggestion, task: t } (suggestion.id)}
+				<li class="border-tg-separator border-b py-2 text-sm">
+					<a class="text-tg-text block font-medium no-underline" href={resolve(`/tasks/${t.id}`)}
+						>#{t.id} {t.title}</a
+					>
+					<span class="text-hint text-xs">
+						{suggestion.suggestedBy === me?.id ? 'a ta' : 'primită'} · către «{suggestion.targetName ??
+							`#${suggestion.targetId}`}» · {suggestion.status === 'pending'
+							? 'în așteptare'
+							: 'respinsă'}
+					</span>
+					{#if suggestion.status === 'pending' && suggestion.suggestedBy !== me?.id}
+						<div class="flex gap-2 pt-1.5">
+							<button
+								type="button"
+								class="btn-small flex-1"
+								disabled={busySugg}
+								onclick={() => decideSugg(t.id, true)}>Acceptă</button
+							>
+							<button
+								type="button"
+								class="btn-small bg-tg-secondary text-tg-danger flex-1"
+								disabled={busySugg}
+								onclick={() => decideSugg(t.id, false)}>Respinge</button
+							>
+						</div>
+					{/if}
+				</li>
+			{/each}
+		</ul>
+	</section>
+{/if}
 
 <div class="flex gap-2 overflow-x-auto pb-3">
 	{#each FILTERS as f (f.id)}

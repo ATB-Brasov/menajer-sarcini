@@ -2170,3 +2170,207 @@ describe('chat→level linking (Robotyaga §10)', () => {
 		expect(t.createdBy).toBe(adm.id);
 	});
 });
+
+describe('suggestion flow (Robotyaga §5.1)', () => {
+	let service: TaskService;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-sugg-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	async function setup() {
+		const o = await service.bootstrapOwner(1).then(() => service.getVolunteerByTelegramId(1));
+		// receiver: administrator inside the target department
+		const receiver = await service.upsertVolunteer({ telegramId: 77 });
+		await service.setRole(receiver.id, 'administrator', o!.id);
+		// outsider admin: administrator with no department
+		const outsider = await service.upsertVolunteer({ telegramId: 78 });
+		await service.setRole(outsider.id, 'administrator', o!.id);
+		// plain member
+		const m = await service.upsertVolunteer({ telegramId: 42 });
+		const dept = await service.createDepartment('Dezvoltare', o!.id);
+		await service.addDepartmentMember(dept.id, receiver.id, o!.id);
+		return { o: o!, receiver, outsider, m, dept };
+	}
+
+	it('hides pending tasks from everyone but suggester and receivers (D9)', async () => {
+		const { o, receiver, outsider, m, dept } = await setup();
+		const task = await service.createTask({ title: 'de transferat' }, o.id);
+
+		// before: visible to the plain member and both admins
+		expect((await service.listTasksForVolunteer(m.id)).tasks.map((t) => t.id)).toContain(task.id);
+
+		await service.suggestTask(task.id, 'department', dept.id, o.id);
+
+		// plain member + uninvolved admin: gone from lists and detail
+		expect((await service.listTasksForVolunteer(m.id)).tasks.map((t) => t.id)).not.toContain(
+			task.id
+		);
+		expect((await service.listTasksForVolunteer(outsider.id)).tasks.map((t) => t.id)).not.toContain(
+			task.id
+		);
+		const outsiderCtx = (await service.loadActorContext(outsider.id))!;
+		expect(await service.getTask(task.id, outsiderCtx)).toBeNull();
+
+		// suggester (owner) and the receiving department's admin still see it
+		const ownerCtx = (await service.loadActorContext(o.id))!;
+		const receiverCtx = (await service.loadActorContext(receiver.id))!;
+		expect((await service.listTasksForVolunteer(o.id)).tasks.map((t) => t.id)).toContain(task.id);
+		expect(await service.getTask(task.id, ownerCtx)).not.toBeNull();
+		expect((await service.listTasksForVolunteer(receiver.id)).tasks.map((t) => t.id)).toContain(
+			task.id
+		);
+		expect(await service.getTask(task.id, receiverCtx)).not.toBeNull();
+	});
+
+	it('accept transfers the root and republishes into the target scope', async () => {
+		const { o, receiver, m, dept } = await setup();
+		const task = await service.createTask({ title: 'global' }, o.id);
+		await service.suggestTask(task.id, 'department', dept.id, o.id);
+
+		const accepted = await service.decideSuggestion(task.id, true, receiver.id);
+		expect(accepted.rootKind).toBe('department');
+		expect(accepted.rootId).toBe(dept.id);
+		expect(accepted.projectId).toBeNull();
+
+		// published: the department's plain member now sees it…
+		expect((await service.listTasksForVolunteer(m.id)).tasks.map((t) => t.id)).not.toContain(
+			task.id
+		);
+		await service.addDepartmentMember(dept.id, m.id, o.id);
+		expect((await service.listTasksForVolunteer(m.id)).tasks.map((t) => t.id)).toContain(task.id);
+
+		// …and the active suggestion row is done
+		const detail = await service.getTask(task.id);
+		expect(detail?.suggestion).toBeNull();
+	});
+
+	it('accept into a project syncs projectId; the lead decides', async () => {
+		const { o, m } = await setup();
+		const project = await service.createProject({ title: 'Campanie' }, o.id);
+		const task = await service.createTask({ title: 'către proiect' }, o.id);
+		await service.suggestTask(task.id, 'project', project.id, o.id);
+
+		// a plain member cannot decide
+		await expect(service.decideSuggestion(task.id, true, m.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+
+		// the creator is the seeded lead
+		const accepted = await service.decideSuggestion(task.id, true, o.id);
+		expect(accepted.rootKind).toBe('project');
+		expect(accepted.rootId).toBe(project.id);
+		expect(accepted.projectId).toBe(project.id);
+	});
+
+	it('reject marks stale and rescopes; resuggest + accept returns to idle', async () => {
+		const { o, receiver, m, dept } = await setup();
+		const task = await service.createTask({ title: 'de revizuit' }, o.id);
+		await service.suggestTask(task.id, 'department', dept.id, o.id);
+
+		const rejected = await service.decideSuggestion(task.id, false, receiver.id);
+		expect(rejected.status).toBe('stale');
+
+		// stale stays in the suggestion cage: outsider member still cannot see it
+		expect((await service.listTasksForVolunteer(m.id)).tasks.map((t) => t.id)).not.toContain(
+			task.id
+		);
+		// …and cannot be claimed
+		await expect(service.claimTask(task.id, m.id)).rejects.toMatchObject({
+			code: 'task_not_found'
+		} satisfies Partial<ServiceError>);
+
+		// the suggester sees the outcome (rejected row in their list) and may resuggest
+		const mine = await service.listSuggestions((await service.loadActorContext(o.id))!);
+		expect(mine.find((s) => s.task.id === task.id)?.suggestion.status).toBe('rejected');
+		await service.suggestTask(task.id, 'department', dept.id, o.id);
+
+		// the receiver's accept after resuggest returns the task to work
+		const accepted = await service.decideSuggestion(task.id, true, receiver.id);
+		expect(accepted.status).toBe('idle');
+		expect(accepted.rootKind).toBe('department');
+	});
+
+	it('gates: who may suggest, decide, and how often', async () => {
+		const { o, receiver, outsider, m, dept } = await setup();
+		const task = await service.createTask({ title: 't' }, o.id);
+
+		// plain members do not suggest
+		await expect(service.suggestTask(task.id, 'department', dept.id, m.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+		// global targets are not suggestion targets
+		await expect(service.suggestTask(task.id, 'global', 1, o.id)).rejects.toMatchObject({
+			code: 'invalid_target'
+		} satisfies Partial<ServiceError>);
+
+		await service.suggestTask(task.id, 'department', dept.id, o.id);
+		// one pending per task
+		await expect(service.suggestTask(task.id, 'department', dept.id, o.id)).rejects.toMatchObject({
+			code: 'suggestion_exists'
+		} satisfies Partial<ServiceError>);
+		// nobody claims an unpublished task — not even the suggester
+		await expect(service.claimTask(task.id, o.id)).rejects.toMatchObject({
+			code: 'task_not_idle'
+		} satisfies Partial<ServiceError>);
+
+		// only the receiving department's admin decides (not outsiders, not members)
+		await expect(service.decideSuggestion(task.id, true, outsider.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+		await expect(service.decideSuggestion(task.id, true, m.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+		await service.decideSuggestion(task.id, true, receiver.id);
+
+		// no pending anymore
+		await expect(service.decideSuggestion(task.id, true, receiver.id)).rejects.toMatchObject({
+			code: 'suggestion_not_found'
+		} satisfies Partial<ServiceError>);
+	});
+
+	it('only unpublished states enter the flow; invisibility hides the source', async () => {
+		const { o, receiver, outsider, dept } = await setup();
+
+		// in-flight work cannot be suggested
+		const busyTask = await service.createTask({ title: 'în lucru' }, o.id);
+		const worker = await service.upsertVolunteer({ telegramId: 42 });
+		await service.claimTask(busyTask.id, worker.id); // → working
+		await expect(
+			service.suggestTask(busyTask.id, 'department', dept.id, o.id)
+		).rejects.toMatchObject({ code: 'task_not_idle' } satisfies Partial<ServiceError>);
+
+		// an admin cannot suggest a task outside their own visibility
+		const deptRooted = await service.createTask({ title: 'alțora' }, o.id);
+		await service.suggestTask(deptRooted.id, 'department', dept.id, o.id);
+		await service.decideSuggestion(deptRooted.id, true, receiver.id); // published into dept
+		await expect(
+			service.suggestTask(deptRooted.id, 'department', dept.id, outsider.id)
+		).rejects.toMatchObject({ code: 'task_not_found' } satisfies Partial<ServiceError>);
+	});
+
+	it('listSuggestions: audience = my proposals + pending targeting my scopes', async () => {
+		const { o, receiver, outsider, dept } = await setup();
+		const task = await service.createTask({ title: 't' }, o.id);
+		await service.suggestTask(task.id, 'department', dept.id, o.id);
+
+		const asReceiver = await service.listSuggestions(
+			(await service.loadActorContext(receiver.id))!
+		);
+		expect(asReceiver.map((s) => s.task.id)).toEqual([task.id]);
+		expect(asReceiver[0].suggestion.targetName).toBe('Dezvoltare');
+
+		const asOutsider = await service.listSuggestions(
+			(await service.loadActorContext(outsider.id))!
+		);
+		expect(asOutsider).toEqual([]);
+
+		// owner is receiver of everything
+		const asOwner = await service.listSuggestions((await service.loadActorContext(o.id))!);
+		expect(asOwner.map((s) => s.task.id)).toEqual([task.id]);
+	});
+});

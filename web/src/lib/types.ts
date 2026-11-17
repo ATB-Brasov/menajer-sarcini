@@ -1,10 +1,12 @@
-export type TaskStatus = 'idle' | 'working' | 'canceled' | 'finished';
+export type TaskStatus = 'idle' | 'working' | 'canceled' | 'finished' | 'stale';
 
 export const STATUS_LABELS: Record<TaskStatus, string> = {
 	idle: 'În așteptare',
 	working: 'În lucru',
 	canceled: 'Anulat',
-	finished: 'Terminat'
+	finished: 'Terminat',
+	// Robotyaga §5.1/D10: a rejected suggestion awaiting edit+resuggest
+	stale: 'Respinsă'
 };
 
 /**
@@ -214,9 +216,28 @@ export interface TaskListItem extends Task {
 }
 
 /** Full task-page payload: list data plus notes and the subtask list. */
+/** Active suggestion on a task (Robotyaga §5.1) as the UI sees it. */
+export interface TaskSuggestion {
+	id: number;
+	taskId: number;
+	/** The admin who proposed the transfer (may differ from the author). */
+	suggestedBy: number;
+	targetKind: TaskRootKind;
+	/** The receiving scope's id (nullable column; always set by the flow). */
+	targetId: number | null;
+	/** Resolved target name (department/project title) for display. */
+	targetName: string | null;
+	/** pending = awaiting the receiver; rejected = task is now stale. */
+	status: 'pending' | 'rejected';
+	decidedAt: string | null;
+	createdAt: string;
+}
+
 export interface TaskDetail extends TaskListItem {
 	notes: Note[];
 	subtasks: Task[];
+	/** The task's active suggestion, when it is inside the flow (§5.1). */
+	suggestion: TaskSuggestion | null;
 }
 
 /** Human-readable points breakdown, e.g. for the task page. */

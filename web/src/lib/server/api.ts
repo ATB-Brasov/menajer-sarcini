@@ -24,7 +24,7 @@ const createSchema = z.object({
 const taskPatchSchema = z.object({
 	title: z.string().trim().min(1).max(200).optional(),
 	description: z.string().trim().max(4000).nullable().optional(),
-	status: z.enum(['idle', 'working', 'canceled', 'finished']).optional(),
+	status: z.enum(['idle', 'working', 'canceled', 'finished', 'stale']).optional(),
 	importance: z.enum(['recommended', 'normal', 'priority', 'urgent']).optional(),
 	kind: z.enum(['task', 'event']).optional(),
 	startDate: z.string().datetime({ offset: true }).nullable().optional(),
@@ -138,6 +138,15 @@ const memberRefSchema = z.object({
 	volunteerId: z.number().int().positive()
 });
 
+const suggestionSchema = z.object({
+	targetKind: z.enum(['global', 'department', 'project']),
+	targetId: z.number().int().positive().nullable()
+});
+
+const decisionSchema = z.object({
+	accept: z.boolean()
+});
+
 const depSchema = z.object({
 	blockedById: z.number().int().positive()
 });
@@ -156,6 +165,9 @@ const ERROR_STATUS: Record<ServiceError['code'], number> = {
 	group_not_found: 404,
 	department_not_found: 404,
 	department_in_use: 409,
+	suggestion_exists: 409,
+	suggestion_not_found: 404,
+	invalid_target: 400,
 	project_not_found: 404,
 	project_archived: 409,
 	not_assignee: 403,
@@ -237,6 +249,8 @@ export {
 	departmentSchema,
 	departmentPatchSchema,
 	memberRefSchema,
+	suggestionSchema,
+	decisionSchema,
 	depSchema,
 	promoteSchema
 };

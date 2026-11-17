@@ -39,7 +39,7 @@
 	}
 
 	/** My tasks not yet completed: working first, then other active, by id. */
-	const statusRank = { working: 0, idle: 1, canceled: 2, finished: 3 } as const;
+	const statusRank = { working: 0, idle: 1, canceled: 2, stale: 3, finished: 4 } as const;
 	const isMine = (t: (typeof tasks)[number]) => me !== null && t.assigneeIds.includes(me.id);
 	const myActive = $derived(
 		tasks

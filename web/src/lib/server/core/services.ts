@@ -19,6 +19,7 @@ import {
 	taskCandidates,
 	taskDeps,
 	taskmasterScopes,
+	taskSuggestions,
 	tasks,
 	volunteers,
 	type VolunteerRole
@@ -32,6 +33,8 @@ import {
 	canEditDepartmentSettings,
 	canEditTask,
 	canJoinProject,
+	canAcceptSuggestion,
+	canSuggestTask,
 	isOwner,
 	canWriteDepartmentMembership,
 	type ActorContext,
@@ -58,6 +61,7 @@ import type {
 	ChatLinkKind,
 	TaskListItem,
 	TaskStatus,
+	TaskSuggestion,
 	TaskImportance,
 	Volunteer
 } from '$lib/types';
@@ -91,6 +95,9 @@ export class ServiceError extends Error {
 			| 'group_not_found'
 			| 'department_not_found'
 			| 'department_in_use'
+			| 'suggestion_exists'
+			| 'suggestion_not_found'
+			| 'invalid_target'
 			| 'project_not_found'
 			| 'project_archived'
 			| 'approval_required'
@@ -1024,16 +1031,38 @@ export class TaskService {
 	 * and project tasks marked global. Administrators see their departments,
 	 * linked projects — and, transitionally, projects with no links yet.
 	 */
-	private visibilityFilter(v: ActorContext): ReturnType<typeof sql> | undefined {
-		if (v.role === 'owner') return undefined; // owner sees everything
+	private visibilityFilter(v: ActorContext): ReturnType<typeof sql> {
 		const me = v.id;
-		const admin = v.role === 'administrator' ? 1 : 0;
-		return sql`(${tasks.rootKind} = 'global'
+		const isOwnerV = v.role === 'owner' ? 1 : 0;
+		const isAdminV = v.role === 'administrator' ? 1 : 0;
+
+		// Layer 1 — suggestion control (§5.1/D9): a task with an active
+		// (pending/rejected) suggestion is visible ONLY to its suggester and
+		// the receiving admin/lead — even the owner, who counts as receiver
+		// of everything (matrix §4.3) but not as an automatic viewer here.
+		const suggestionScope = sql`(NOT EXISTS (
+				SELECT 1 FROM task_suggestions s
+				WHERE s.task_id = ${tasks.id} AND s.status IN ('pending','rejected'))
+			OR EXISTS (
+				SELECT 1 FROM task_suggestions s2
+				WHERE s2.task_id = ${tasks.id} AND s2.status IN ('pending','rejected')
+					AND (s2.suggested_by = ${me}
+						OR ${isOwnerV} = 1
+						OR (s2.target_kind = 'department' AND ${isAdminV} = 1 AND EXISTS (
+							SELECT 1 FROM department_members dm
+							WHERE dm.department_id = s2.target_id AND dm.member_id = ${me}))
+						OR (s2.target_kind = 'project' AND EXISTS (
+							SELECT 1 FROM project_leads pl
+							WHERE pl.project_id = s2.target_id AND pl.member_id = ${me})))))`;
+
+		// Layer 2 — root scope + own-work safety net (unchanged rules).
+		if (v.role === 'owner') return suggestionScope; // owner sees all except others' in-flight suggestions
+		return sql`(${suggestionScope} AND (${tasks.rootKind} = 'global'
 			OR ${tasks.globalVisible} = 1
 			OR (${tasks.rootKind} = 'project' AND (
 				EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = ${tasks.rootId} AND pm.member_id = ${me})
 				OR EXISTS (SELECT 1 FROM project_leads pl WHERE pl.project_id = ${tasks.rootId} AND pl.member_id = ${me})
-				OR (${admin} = 1 AND (
+				OR (${isAdminV} = 1 AND (
 					EXISTS (SELECT 1 FROM project_departments pd
 						JOIN department_members dm ON dm.department_id = pd.department_id
 						WHERE pd.project_id = ${tasks.rootId} AND dm.member_id = ${me})
@@ -1045,7 +1074,7 @@ export class TaskService {
 					WHERE dm2.department_id = ${tasks.rootId} AND dm2.member_id = ${me}))
 			OR ${tasks.createdBy} = ${me}
 			OR EXISTS (SELECT 1 FROM task_assignees ta
-				WHERE ta.task_id = ${tasks.id} AND ta.volunteer_id = ${me}))`;
+				WHERE ta.task_id = ${tasks.id} AND ta.volunteer_id = ${me})))`;
 	}
 
 	async listTasks(viewer?: ActorContext): Promise<TaskListItem[]> {
@@ -1100,9 +1129,20 @@ export class TaskService {
 			.where(and(eq(tasks.id, id), isNull(tasks.deletedAt), visible));
 		if (!row) return null;
 
-		const [noteRows, items] = await Promise.all([
+		const [noteRows, items, activeSuggestion] = await Promise.all([
 			this.db.select().from(notes).where(eq(notes.taskId, id)).orderBy(notes.id),
-			this.assembleListItems([row])
+			this.assembleListItems([row]),
+			this.db
+				.select()
+				.from(taskSuggestions)
+				.where(
+					and(
+						eq(taskSuggestions.taskId, id),
+						inArray(taskSuggestions.status, ['pending', 'rejected'])
+					)
+				)
+				.orderBy(desc(taskSuggestions.id))
+				.limit(1)
 		]);
 
 		const subtaskRows = await this.db
@@ -1111,7 +1151,21 @@ export class TaskService {
 			.where(and(eq(tasks.parentId, id), isNull(tasks.deletedAt)))
 			.orderBy(tasks.id);
 
-		return { ...items[0], notes: noteRows.map(toNote), subtasks: subtaskRows.map(toTask) };
+		return {
+			...items[0],
+			notes: noteRows.map(toNote),
+			subtasks: subtaskRows.map(toTask),
+			suggestion: activeSuggestion[0] ? await this.suggestionView(activeSuggestion[0]) : null
+		};
+	}
+
+	/** True while a task sits in the suggestion flow awaiting its receiver. */
+	private async hasPendingSuggestion(taskId: number): Promise<boolean> {
+		const [row] = await this.db
+			.select({ id: taskSuggestions.id })
+			.from(taskSuggestions)
+			.where(and(eq(taskSuggestions.taskId, taskId), eq(taskSuggestions.status, 'pending')));
+		return row !== undefined;
 	}
 
 	/** Claiming an open task: direct assignment unless capacity/curation says otherwise. */
@@ -1125,6 +1179,9 @@ export class TaskService {
 				.where(and(eq(tasks.id, id), isNull(tasks.deletedAt), this.visibilityFilter(viewer)));
 			if (!seen) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
 		}
+		// Unpublished tasks are not claimable by anyone (§5.1 step 2).
+		if (await this.hasPendingSuggestion(id))
+			throw new ServiceError('task_not_idle', 'Sarcina e în așteptarea deciziei unei sugestii');
 
 		const result = await this.db.transaction(async (tx) => {
 			const [task] = await tx
@@ -1132,7 +1189,7 @@ export class TaskService {
 				.from(tasks)
 				.where(and(eq(tasks.id, id), isNull(tasks.deletedAt)));
 			if (!task) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
-			if (task.status === 'finished' || task.status === 'canceled')
+			if (task.status === 'finished' || task.status === 'canceled' || task.status === 'stale')
 				throw new ServiceError('task_not_idle', `Sarcina ${id} nu mai este activă`);
 			if (task.requiresApproval)
 				throw new ServiceError(
@@ -1191,6 +1248,9 @@ export class TaskService {
 				'not_curated',
 				'Această sarcină nu necesită aprobare — poți lua-o direct'
 			);
+		// Unpublished tasks take no offers either (§5.1 step 2).
+		if (await this.hasPendingSuggestion(id))
+			throw new ServiceError('task_not_idle', 'Sarcina e în așteptarea deciziei unei sugestii');
 
 		await this.db.insert(taskCandidates).values({ taskId: id, volunteerId }).onConflictDoNothing();
 	}
@@ -1510,6 +1570,16 @@ export class TaskService {
 			const ids = [id, ...children.map((c) => c.id)];
 			for (const tid of ids) await tx.update(tasks).set({ deletedAt }).where(eq(tasks.id, tid));
 			await tx.delete(taskDeps).where(inArray(taskDeps.blockedById, ids));
+			// Suggestion flow dies with the task (§5.1: the suggester chose
+			// delete over edit+resuggest).
+			await tx
+				.delete(taskSuggestions)
+				.where(
+					and(
+						inArray(taskSuggestions.taskId, ids),
+						inArray(taskSuggestions.status, ['pending', 'rejected'])
+					)
+				);
 
 			const [updated] = await tx.select().from(tasks).where(eq(tasks.id, id));
 			return updated;
@@ -1952,6 +2022,225 @@ export class TaskService {
 		};
 	}
 
+	// --- suggestions (Robotyaga §5.1) ---
+
+	/**
+	 * Proposes transferring a task's root to a department or project (§5.1
+	 * step 1-2): the task stays hidden from every normal list until the
+	 * receiver accepts (root transfer + publish) or rejects (task → stale).
+	 * Suggesters are owner/administrators (§4.3); only what the suggester
+	 * can *see* may be suggested, and only idle or stale tasks (never
+	 * in-flight work).
+	 */
+	async suggestTask(
+		taskId: number,
+		targetKind: TaskRootKind,
+		targetId: number | null,
+		actorId: number
+	): Promise<TaskSuggestion> {
+		const actor = await this.loadActorContext(actorId);
+		if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+		if (!canSuggestTask(actor))
+			throw new ServiceError('forbidden', 'Doar administratorii pot sugera sarcini');
+		if (targetKind === 'global' || targetId === null)
+			throw new ServiceError(
+				'invalid_target',
+				'Poți sugera doar către un departament sau un proiect'
+			);
+
+		if (targetKind === 'department') {
+			const [dept] = await this.db
+				.select({ id: departments.id })
+				.from(departments)
+				.where(eq(departments.id, targetId));
+			if (!dept)
+				throw new ServiceError('department_not_found', `Departamentul ${targetId} nu există`);
+		} else {
+			const project = await this.getProject(targetId);
+			if (!project) throw new ServiceError('project_not_found', `Proiectul ${targetId} nu există`);
+			if (project.status !== 'active')
+				throw new ServiceError('project_archived', 'Proiectul e arhivat și nu primește sarcini');
+		}
+
+		// The suggester can only offer what they can see (§5.1 step 1).
+		const [task] = await this.db
+			.select()
+			.from(tasks)
+			.where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt), this.visibilityFilter(actor)));
+		if (!task) throw new ServiceError('task_not_found', `Sarcina ${taskId} nu există`);
+		if (task.status !== 'idle' && task.status !== 'stale')
+			throw new ServiceError(
+				'task_not_idle',
+				'Se sugerează doar sarcini în așteptare sau respinse'
+			);
+
+		const [pending] = await this.db
+			.select({ id: taskSuggestions.id })
+			.from(taskSuggestions)
+			.where(and(eq(taskSuggestions.taskId, taskId), eq(taskSuggestions.status, 'pending')));
+		if (pending)
+			throw new ServiceError('suggestion_exists', 'Sarcina are deja o sugestie în așteptare');
+
+		const [row] = await this.db
+			.insert(taskSuggestions)
+			.values({ taskId, suggestedBy: actorId, targetKind, targetId })
+			.returning();
+		return await this.suggestionView(row);
+	}
+
+	/**
+	 * The receiver decides (§5.1 steps 2-4). Accept: root transfers to the
+	 * target, the task publishes (and leaves `stale` back to idle). Reject:
+	 * the task becomes `stale` for its suggester to edit+resuggest or trash.
+	 */
+	async decideSuggestion(taskId: number, accept: boolean, actorId: number): Promise<Task> {
+		const [suggestion] = await this.db
+			.select()
+			.from(taskSuggestions)
+			.where(and(eq(taskSuggestions.taskId, taskId), eq(taskSuggestions.status, 'pending')));
+		if (!suggestion)
+			throw new ServiceError(
+				'suggestion_not_found',
+				`Nu există o sugestie în așteptare pentru sarcina ${taskId}`
+			);
+
+		const actor = await this.loadActorContext(actorId);
+		if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+		if (
+			!canAcceptSuggestion(actor, {
+				kind: suggestion.targetKind,
+				id: suggestion.targetId
+			})
+		)
+			throw new ServiceError('forbidden', 'Nu poți decide această sugestie');
+
+		const now = new Date().toISOString();
+		if (accept) {
+			const [task] = await this.db
+				.select()
+				.from(tasks)
+				.where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt)));
+			if (!task) throw new ServiceError('task_not_found', `Sarcina ${taskId} nu există`);
+
+			// Root transfer (§5.1 step 3): the target becomes the root;
+			// projectId follows it exactly (root is one level, D-invariant).
+			const [updated] = await this.db
+				.update(tasks)
+				.set({
+					rootKind: suggestion.targetKind,
+					rootId: suggestion.targetId,
+					projectId: suggestion.targetKind === 'project' ? suggestion.targetId : null,
+					// transferred task must not inherit a global-visibility flag
+					globalVisible: false,
+					status: task.status === 'stale' ? 'idle' : task.status
+				})
+				.where(eq(tasks.id, taskId))
+				.returning();
+			await this.db
+				.update(taskSuggestions)
+				.set({ status: 'accepted', decidedAt: now })
+				.where(eq(taskSuggestions.id, suggestion.id));
+			return toTask(updated);
+		}
+
+		const [updated] = await this.db
+			.update(tasks)
+			.set({ status: 'stale' })
+			.where(eq(tasks.id, taskId))
+			.returning();
+		await this.db
+			.update(taskSuggestions)
+			.set({ status: 'rejected', decidedAt: now })
+			.where(eq(taskSuggestions.id, suggestion.id));
+		if (!updated) throw new ServiceError('task_not_found', `Sarcina ${taskId} nu există`);
+		return toTask(updated);
+	}
+
+	/**
+	 * The suggestion view (§5.1/D9): the suggester's own pending/rejected
+	 * rows plus pending rows targeting the caller's scopes (owner counts as
+	 * receiver of everything — matrix §4.3).
+	 */
+	async listSuggestions(
+		viewer: ActorContext
+	): Promise<{ suggestion: TaskSuggestion; task: TaskListItem }[]> {
+		const me = viewer.id;
+		const isOwnerV = viewer.role === 'owner' ? 1 : 0;
+		const isAdminV = viewer.role === 'administrator' ? 1 : 0;
+		const rows = await this.db
+			.select()
+			.from(taskSuggestions)
+			.where(
+				or(
+					and(
+						eq(taskSuggestions.suggestedBy, me),
+						inArray(taskSuggestions.status, ['pending', 'rejected'])
+					),
+					and(
+						eq(taskSuggestions.status, 'pending'),
+						or(
+							and(
+								eq(taskSuggestions.targetKind, 'department'),
+								sql`(${isOwnerV} = 1 OR (${isAdminV} = 1 AND EXISTS (
+									SELECT 1 FROM department_members dm
+									WHERE dm.department_id = ${taskSuggestions.targetId} AND dm.member_id = ${me})))`
+							),
+							and(
+								eq(taskSuggestions.targetKind, 'project'),
+								sql`(${isOwnerV} = 1 OR EXISTS (
+									SELECT 1 FROM project_leads pl
+									WHERE pl.project_id = ${taskSuggestions.targetId} AND pl.member_id = ${me}))`
+							)
+						)
+					)
+				)
+			)
+			.orderBy(desc(taskSuggestions.id));
+		if (rows.length === 0) return [];
+
+		const taskIds = rows.map((r) => r.taskId);
+		const items = await this.assembleListItems(
+			await this.db.select().from(tasks).where(inArray(tasks.id, taskIds))
+		);
+		const byId = new Map(items.map((t) => [t.id, t]));
+		const out: { suggestion: TaskSuggestion; task: TaskListItem }[] = [];
+		for (const row of rows) {
+			const task = byId.get(row.taskId);
+			if (!task) continue; // trashed since (rows are cleaned on trash)
+			out.push({ suggestion: await this.suggestionView(row), task });
+		}
+		return out;
+	}
+
+	/** Row → view with the target's display name resolved. */
+	private async suggestionView(row: typeof taskSuggestions.$inferSelect): Promise<TaskSuggestion> {
+		let targetName: string | null = null;
+		if (row.targetKind === 'department' && row.targetId !== null) {
+			const [d] = await this.db
+				.select({ name: departments.name })
+				.from(departments)
+				.where(eq(departments.id, row.targetId));
+			targetName = d?.name ?? null;
+		} else if (row.targetKind === 'project' && row.targetId !== null) {
+			const [p] = await this.db
+				.select({ title: projects.title })
+				.from(projects)
+				.where(eq(projects.id, row.targetId));
+			targetName = p?.title ?? null;
+		}
+		return {
+			id: row.id,
+			taskId: row.taskId,
+			suggestedBy: row.suggestedBy,
+			targetKind: row.targetKind,
+			targetId: row.targetId,
+			targetName,
+			status: row.status as 'pending' | 'rejected',
+			decidedAt: toNullableDate(row.decidedAt),
+			createdAt: toDate(row.createdAt).toISOString()
+		};
+	}
+
 	// --- reminders & scheduled flips ---
 
 	/**
@@ -1988,6 +2277,7 @@ export class TaskService {
 					sql`${tasks.remindedAt} IS NULL`,
 					ne(tasks.status, 'finished'),
 					ne(tasks.status, 'canceled'),
+					ne(tasks.status, 'stale'),
 					sql`((${tasks.kind} = 'task' AND ${tasks.deadline} IS NOT NULL AND ${tasks.deadline} >= ${nowIso} AND ${tasks.deadline} <= ${in24h})
 					OR (${tasks.kind} = 'event' AND ${tasks.startDate} IS NOT NULL AND ${tasks.startDate} >= ${nowIso} AND ${tasks.startDate} <= ${in24h}))`
 				)
