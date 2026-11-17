@@ -2701,3 +2701,128 @@ describe('shared tasks (Robotyaga §5.2)', () => {
 		expect(await service.getTask(task.id, mYctx)).not.toBeNull();
 	});
 });
+
+describe('notification preferences (Robotyaga §8/§9)', () => {
+	let service: TaskService;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-prefs-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		const client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	async function owner() {
+		await service.bootstrapOwner(1);
+		return (await service.getVolunteerByTelegramId(1))!;
+	}
+
+	const queued = async () =>
+		(await service.pendingNotifications()).map((n) => n.volunteerId).sort((a, b) => a - b);
+
+	it('a plain member writes their own override and it drives discovery', async () => {
+		const o = await owner();
+		const m = await service.upsertVolunteer({ telegramId: 42 });
+		const dept = await service.createDepartment('Dezvoltare', o.id);
+		await service.addDepartmentMember(dept.id, m.id, o.id);
+		const chat = await service.registerGroup({ chatId: -1001, title: 'D' });
+		await service.updateGroup(chat.id, { linkKind: 'department', linkId: dept.id });
+
+		// no role gate: the member sets it themselves
+		let mine = await service.setNotificationOverride(
+			{ scopeKind: 'department', scopeId: dept.id },
+			'all',
+			m.id
+		);
+		expect(mine).toEqual([{ scopeKind: 'department', scopeId: dept.id, mode: 'all' }]);
+
+		// §9 bridge: NORMAL dept task now reaches them (default would be silent)
+		await service.createTask({ title: 'cald', groupChatId: -1001 }, o.id);
+		expect(await queued()).toEqual([m.id]);
+
+		// clearing returns to the urgent-only default
+		await service.markNotificationsSent((await service.pendingNotifications()).map((n) => n.id));
+		mine = await service.setNotificationOverride(
+			{ scopeKind: 'department', scopeId: dept.id },
+			null,
+			m.id
+		);
+		expect(mine).toEqual([]);
+		await service.createTask({ title: 'din nou', groupChatId: -1001 }, o.id);
+		expect(await queued()).toEqual([]);
+	});
+
+	it('re-setting a scope upserts a single row; overrides are personal', async () => {
+		const o = await owner();
+		const m1 = await service.upsertVolunteer({ telegramId: 42 });
+		const m2 = await service.upsertVolunteer({ telegramId: 43 });
+		const project = await service.createProject({ title: 'Campanie' }, o.id);
+
+		await service.setNotificationOverride(
+			{ scopeKind: 'project', scopeId: project.id },
+			'all',
+			m1.id
+		);
+		await service.setNotificationOverride(
+			{ scopeKind: 'project', scopeId: project.id },
+			'none',
+			m1.id
+		);
+		const mine = await service.listMyOverrides(m1.id);
+		expect(mine).toEqual([{ scopeKind: 'project', scopeId: project.id, mode: 'none' }]);
+		expect(await service.listMyOverrides(m2.id)).toEqual([]); // personal only
+	});
+
+	it('validates override targets', async () => {
+		const o = await owner();
+		await expect(
+			service.setNotificationOverride({ scopeKind: 'department', scopeId: 9999 }, 'all', o.id)
+		).rejects.toMatchObject({ code: 'department_not_found' } satisfies Partial<ServiceError>);
+		await expect(
+			service.setNotificationOverride({ scopeKind: 'project', scopeId: 9999 }, 'all', o.id)
+		).rejects.toMatchObject({ code: 'project_not_found' } satisfies Partial<ServiceError>);
+		await expect(
+			service.setNotificationOverride({ scopeKind: 'department' }, 'all', o.id)
+		).rejects.toMatchObject({ code: 'invalid_target' } satisfies Partial<ServiceError>);
+		await expect(
+			service.setNotificationOverride({ scopeKind: 'tag', tag: '   ' }, 'all', o.id)
+		).rejects.toMatchObject({ code: 'invalid_target' } satisfies Partial<ServiceError>);
+	});
+
+	it('tag follow auto-creates the global registry row; clear keeps it (D4/D17)', async () => {
+		const o = await owner();
+		const m = await service.upsertVolunteer({ telegramId: 42 });
+
+		let mine = await service.setNotificationOverride(
+			{ scopeKind: 'tag', tag: 'drumeție' },
+			'all',
+			m.id
+		);
+		let registry = (await service.listTags()).filter((t) => t.name === 'drumeție');
+		expect(registry).toHaveLength(1);
+		expect(registry[0].scopeKind).toBe('global');
+		expect(registry[0].scopeId).toBe(0);
+		expect(mine).toEqual([{ scopeKind: 'tag', scopeId: registry[0].id, mode: 'all' }]);
+
+		// §9 bridge: a NORMAL global task with the followed tag reaches them
+		await service.createTask({ title: 'pe poteca', tags: ['drumeție'] }, o.id);
+		expect(await queued()).toEqual([m.id]);
+		await service.markNotificationsSent((await service.pendingNotifications()).map((n) => n.id));
+
+		// re-follow reuses the same row
+		await service.setNotificationOverride({ scopeKind: 'tag', tag: 'drumeție' }, 'all', m.id);
+		registry = (await service.listTags()).filter((t) => t.name === 'drumeție');
+		expect(registry).toHaveLength(1);
+
+		// clearing drops the override but keeps the registry row
+		mine = await service.setNotificationOverride({ scopeKind: 'tag', tag: 'drumeție' }, null, m.id);
+		expect(mine).toEqual([]);
+		expect((await service.listTags()).filter((t) => t.name === 'drumeție')).toHaveLength(1);
+
+		// clearing an unknown tag is a no-op, not an error
+		await expect(
+			service.setNotificationOverride({ scopeKind: 'tag', tag: 'necunoscută' }, null, m.id)
+		).resolves.toEqual([]);
+	});
+});

@@ -22,6 +22,8 @@ import {
 	type TaskRootKind,
 	type TaskSuggestion,
 	type TaskShare,
+	type NotificationOverride,
+	type Tag,
 	type Volunteer,
 	type VolunteerRole
 } from '$lib/types';
@@ -181,6 +183,29 @@ export const api = {
 	getPoints: () => request<{ points: number; events: PointsEvent[] }>('/api/me/points'),
 
 	myNotifications: () => request<AppNotification[]>('/api/me/notifications'),
+
+	listNotificationOverrides: () => request<NotificationOverride[]>('/api/me/overrides'),
+
+	setNotificationOverride: (
+		target: { scopeKind: 'department' | 'project' | 'tag'; scopeId?: number; tag?: string },
+		mode: 'all' | 'none'
+	) =>
+		request<NotificationOverride[]>('/api/me/overrides', {
+			method: 'PUT',
+			body: JSON.stringify({ ...target, mode })
+		}),
+
+	clearNotificationOverride: (target: {
+		scopeKind: 'department' | 'project' | 'tag';
+		scopeId?: number;
+		tag?: string;
+	}) =>
+		request<NotificationOverride[]>('/api/me/overrides', {
+			method: 'DELETE',
+			body: JSON.stringify(target)
+		}),
+
+	listTags: () => request<Tag[]>('/api/tags'),
 
 	me: () => request<Volunteer>('/api/me'),
 

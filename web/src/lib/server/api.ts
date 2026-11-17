@@ -151,6 +151,22 @@ const shareSchema = z.object({
 	departmentId: z.number().int().positive()
 });
 
+const overrideTargetShape = {
+	scopeKind: z.enum(['department', 'project', 'tag']),
+	scopeId: z.number().int().positive().nullable().optional(),
+	tag: z.string().trim().min(1).max(100).nullable().optional()
+};
+const overrideRefine = (p: { scopeKind: string; scopeId?: number | null; tag?: string | null }) =>
+	p.scopeKind === 'tag' ? !!p.tag : p.scopeId != null;
+
+const overrideTargetSchema = z
+	.object(overrideTargetShape)
+	.refine(overrideRefine, { message: 'Alege scopul și valoarea' });
+
+const overrideSetSchema = z
+	.object({ ...overrideTargetShape, mode: z.enum(['all', 'none']) })
+	.refine(overrideRefine, { message: 'Alege scopul și valoarea' });
+
 const depSchema = z.object({
 	blockedById: z.number().int().positive()
 });
@@ -256,6 +272,8 @@ export {
 	suggestionSchema,
 	decisionSchema,
 	shareSchema,
+	overrideTargetSchema,
+	overrideSetSchema,
 	depSchema,
 	promoteSchema
 };

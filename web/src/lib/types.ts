@@ -216,6 +216,27 @@ export interface TaskListItem extends Task {
 }
 
 /** Full task-page payload: list data plus notes and the subtask list. */
+/** A registry tag (Robotyaga §8) as list/follow UIs see it. */
+export interface Tag {
+	id: number;
+	name: string;
+	/** Where the tag is scoped; following targets global rows (D4). */
+	scopeKind: 'global' | 'department' | 'project';
+	scopeId: number;
+}
+
+/**
+ * One member's per-scope notification override (Robotyaga §9):
+ * `all` = every importance, `none` = silence. Absence = the default
+ * (urgent-only). Following a tag is exactly an override at `all` (D4).
+ */
+export interface NotificationOverride {
+	scopeKind: 'department' | 'project' | 'tag';
+	/** department/project id, or the tag registry id for `tag`. */
+	scopeId: number;
+	mode: 'all' | 'none';
+}
+
 /** Active share of a task with a department (§5.2) as the UI sees it. */
 export interface TaskShare {
 	departmentId: number;

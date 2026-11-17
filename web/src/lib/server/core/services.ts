@@ -68,6 +68,8 @@ import type {
 	TaskSuggestion,
 	TaskShare,
 	TaskImportance,
+	NotificationOverride,
+	Tag,
 	Volunteer
 } from '$lib/types';
 import {
@@ -2575,6 +2577,127 @@ export class TaskService {
 			.from(taskAssignees)
 			.where(eq(taskAssignees.taskId, taskId));
 		for (const { volunteerId } of accepters) await this.enqueueNotification(volunteerId, text);
+	}
+
+	// --- notification preferences (Robotyaga §8/§9) ---
+
+	/** Registry rows for follow UIs and id↔name display (§8). */
+	async listTags(): Promise<Tag[]> {
+		const rows = await this.db.select().from(tags).orderBy(tags.name);
+		return rows.map((r) => ({
+			id: r.id,
+			name: r.name,
+			scopeKind: r.scopeKind,
+			scopeId: r.scopeId
+		}));
+	}
+
+	/** My current overrides (§9); absence = the urgent-only default. */
+	async listMyOverrides(volunteerId: number): Promise<NotificationOverride[]> {
+		const rows = await this.db
+			.select()
+			.from(notificationOverrides)
+			.where(eq(notificationOverrides.memberId, volunteerId))
+			.orderBy(notificationOverrides.scopeKind, notificationOverrides.scopeId);
+		return rows.map((r) => ({
+			scopeKind: r.scopeKind,
+			scopeId: r.scopeId,
+			mode: r.mode
+		}));
+	}
+
+	/**
+	 * Sets (`all`/`none`) or clears (mode = null) MY override for one scope —
+	 * a personal preference, so no role gate (§9). Tags are targeted by NAME
+	 * against the **global** registry row: follow auto-creates it (following a
+	 * tag is its first use — D4/D17: scoped tags still need their scope's
+	 * admin, but a plain notification preference never should).
+	 */
+	async setNotificationOverride(
+		input: {
+			scopeKind: 'department' | 'project' | 'tag';
+			scopeId?: number | null;
+			tag?: string | null;
+		},
+		mode: 'all' | 'none' | null,
+		volunteerId: number
+	): Promise<NotificationOverride[]> {
+		let scopeId: number;
+		if (input.scopeKind === 'tag') {
+			const name = (input.tag ?? '').trim();
+			if (!name) throw new ServiceError('invalid_target', 'Eticheta lipsește');
+			let [row] = await this.db
+				.select({ id: tags.id })
+				.from(tags)
+				.where(and(eq(tags.name, name), eq(tags.scopeKind, 'global'), eq(tags.scopeId, 0)));
+			if (!row) {
+				if (mode === null) return this.listMyOverrides(volunteerId); // unknown tag: no-op
+				const [inserted] = await this.db
+					.insert(tags)
+					.values({ name, scopeKind: 'global', scopeId: 0 })
+					.onConflictDoNothing()
+					.returning();
+				if (inserted) {
+					row = inserted;
+				} else {
+					// lost a race with a concurrent follow — reuse the winner's row
+					[row] = await this.db
+						.select({ id: tags.id })
+						.from(tags)
+						.where(and(eq(tags.name, name), eq(tags.scopeKind, 'global'), eq(tags.scopeId, 0)));
+				}
+			}
+			if (!row) throw new ServiceError('invalid_target', `Eticheta «${name}» nu a putut fi creată`);
+			scopeId = row.id;
+		} else {
+			if (input.scopeId == null)
+				throw new ServiceError('invalid_target', 'Alege scopul notificării');
+			if (input.scopeKind === 'department') {
+				const [d] = await this.db
+					.select({ id: departments.id })
+					.from(departments)
+					.where(eq(departments.id, input.scopeId));
+				if (!d)
+					throw new ServiceError(
+						'department_not_found',
+						`Departamentul ${input.scopeId} nu există`
+					);
+			} else {
+				const p = await this.getProject(input.scopeId);
+				if (!p) throw new ServiceError('project_not_found', `Proiectul ${input.scopeId} nu există`);
+			}
+			scopeId = input.scopeId;
+		}
+
+		if (mode === null) {
+			await this.db
+				.delete(notificationOverrides)
+				.where(
+					and(
+						eq(notificationOverrides.memberId, volunteerId),
+						eq(notificationOverrides.scopeKind, input.scopeKind),
+						eq(notificationOverrides.scopeId, scopeId)
+					)
+				);
+		} else {
+			await this.db
+				.insert(notificationOverrides)
+				.values({
+					memberId: volunteerId,
+					scopeKind: input.scopeKind,
+					scopeId,
+					mode
+				})
+				.onConflictDoUpdate({
+					target: [
+						notificationOverrides.memberId,
+						notificationOverrides.scopeKind,
+						notificationOverrides.scopeId
+					],
+					set: { mode }
+				});
+		}
+		return this.listMyOverrides(volunteerId);
 	}
 
 	/** Queues "task got an assignee" to every follower except the assignee and actor. */
