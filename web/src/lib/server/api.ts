@@ -147,6 +147,10 @@ const decisionSchema = z.object({
 	accept: z.boolean()
 });
 
+const shareSchema = z.object({
+	departmentId: z.number().int().positive()
+});
+
 const depSchema = z.object({
 	blockedById: z.number().int().positive()
 });
@@ -251,6 +255,7 @@ export {
 	memberRefSchema,
 	suggestionSchema,
 	decisionSchema,
+	shareSchema,
 	depSchema,
 	promoteSchema
 };

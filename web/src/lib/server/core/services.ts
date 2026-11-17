@@ -19,6 +19,7 @@ import {
 	taskCandidates,
 	taskDeps,
 	taskmasterScopes,
+	taskShares,
 	taskSuggestions,
 	tasks,
 	volunteers,
@@ -35,6 +36,7 @@ import {
 	canJoinProject,
 	canAcceptSuggestion,
 	canSuggestTask,
+	canShareTask,
 	isOwner,
 	canWriteDepartmentMembership,
 	type ActorContext,
@@ -62,6 +64,7 @@ import type {
 	TaskListItem,
 	TaskStatus,
 	TaskSuggestion,
+	TaskShare,
 	TaskImportance,
 	Volunteer
 } from '$lib/types';
@@ -1055,10 +1058,15 @@ export class TaskService {
 							SELECT 1 FROM project_leads pl
 							WHERE pl.project_id = s2.target_id AND pl.member_id = ${me})))))`;
 
-		// Layer 2 — root scope + own-work safety net (unchanged rules).
+		// Layer 2 — root scope + own-work safety net + §5.2 shares.
 		if (v.role === 'owner') return suggestionScope; // owner sees all except others' in-flight suggestions
 		return sql`(${suggestionScope} AND (${tasks.rootKind} = 'global'
 			OR ${tasks.globalVisible} = 1
+			OR EXISTS (SELECT 1 FROM task_shares sh
+				WHERE sh.task_id = ${tasks.id} AND sh.revoked_at IS NULL
+					AND sh.department_id IN (
+						SELECT dm3.department_id FROM department_members dm3
+						WHERE dm3.member_id = ${me}))
 			OR (${tasks.rootKind} = 'project' AND (
 				EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = ${tasks.rootId} AND pm.member_id = ${me})
 				OR EXISTS (SELECT 1 FROM project_leads pl WHERE pl.project_id = ${tasks.rootId} AND pl.member_id = ${me})
@@ -1129,7 +1137,7 @@ export class TaskService {
 			.where(and(eq(tasks.id, id), isNull(tasks.deletedAt), visible));
 		if (!row) return null;
 
-		const [noteRows, items, activeSuggestion] = await Promise.all([
+		const [noteRows, items, activeSuggestion, shares] = await Promise.all([
 			this.db.select().from(notes).where(eq(notes.taskId, id)).orderBy(notes.id),
 			this.assembleListItems([row]),
 			this.db
@@ -1142,7 +1150,8 @@ export class TaskService {
 					)
 				)
 				.orderBy(desc(taskSuggestions.id))
-				.limit(1)
+				.limit(1),
+			this.taskShares(id)
 		]);
 
 		const subtaskRows = await this.db
@@ -1155,7 +1164,8 @@ export class TaskService {
 			...items[0],
 			notes: noteRows.map(toNote),
 			subtasks: subtaskRows.map(toTask),
-			suggestion: activeSuggestion[0] ? await this.suggestionView(activeSuggestion[0]) : null
+			suggestion: activeSuggestion[0] ? await this.suggestionView(activeSuggestion[0]) : null,
+			shares
 		};
 	}
 
@@ -1174,10 +1184,12 @@ export class TaskService {
 		const viewer = await this.loadActorContext(volunteerId);
 		if (viewer) {
 			const [seen] = await this.db
-				.select({ id: tasks.id })
+				.select({ id: tasks.id, rootKind: tasks.rootKind, rootId: tasks.rootId })
 				.from(tasks)
 				.where(and(eq(tasks.id, id), isNull(tasks.deletedAt), this.visibilityFilter(viewer)));
 			if (!seen) throw new ServiceError('task_not_found', `Sarcina ${id} nu există`);
+			// §5.2: shared tasks are accepted only by the owning department.
+			this.assertCanAcceptShared(viewer, seen, await this.hasActiveShare(id));
 		}
 		// Unpublished tasks are not claimable by anyone (§5.1 step 2).
 		if (await this.hasPendingSuggestion(id))
@@ -1251,6 +1263,8 @@ export class TaskService {
 		// Unpublished tasks take no offers either (§5.1 step 2).
 		if (await this.hasPendingSuggestion(id))
 			throw new ServiceError('task_not_idle', 'Sarcina e în așteptarea deciziei unei sugestii');
+		// §5.2: shared tasks are offered into only by the owning department.
+		if (viewer) this.assertCanAcceptShared(viewer, task, await this.hasActiveShare(id));
 
 		await this.db.insert(taskCandidates).values({ taskId: id, volunteerId }).onConflictDoNothing();
 	}
@@ -2239,6 +2253,132 @@ export class TaskService {
 			decidedAt: toNullableDate(row.decidedAt),
 			createdAt: toDate(row.createdAt).toISOString()
 		};
+	}
+
+	// --- shared tasks (Robotyaga §5.2) ---
+
+	/**
+	 * Shares a department-rooted task read-only with another department:
+	 * the receiver's members see it and may use it in blocking relations,
+	 * but only the owning department can accept or edit it.
+	 */
+	async shareTask(taskId: number, departmentId: number, actorId: number): Promise<TaskShare[]> {
+		const actor = await this.loadActorContext(actorId);
+		if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+		const task = await this.shareableTask(taskId);
+		if (task.rootKind !== 'department' || task.rootId === null)
+			throw new ServiceError('invalid_target', 'Doar sarcinile unui departament pot fi partajate');
+		if (!canShareTask(actor, task))
+			throw new ServiceError('forbidden', 'Poți partaja doar sarcinile departamentului tău');
+		if (departmentId === task.rootId)
+			throw new ServiceError('invalid_target', 'Sarcina aparține deja acestui departament');
+		const [dept] = await this.db
+			.select({ id: departments.id })
+			.from(departments)
+			.where(eq(departments.id, departmentId));
+		if (!dept)
+			throw new ServiceError('department_not_found', `Departamentul ${departmentId} nu există`);
+
+		const [existing] = await this.db
+			.select({ revokedAt: taskShares.revokedAt })
+			.from(taskShares)
+			.where(and(eq(taskShares.taskId, taskId), eq(taskShares.departmentId, departmentId)));
+		if (!existing) {
+			await this.db.insert(taskShares).values({ taskId, departmentId });
+		} else if (existing.revokedAt !== null) {
+			// re-share after a revoke reactivates the same row
+			await this.db
+				.update(taskShares)
+				.set({ revokedAt: null })
+				.where(and(eq(taskShares.taskId, taskId), eq(taskShares.departmentId, departmentId)));
+		}
+		return this.taskShares(taskId);
+	}
+
+	/** The owning department revokes a share (§5.2). */
+	async revokeShare(taskId: number, departmentId: number, actorId: number): Promise<TaskShare[]> {
+		const actor = await this.loadActorContext(actorId);
+		if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+		const task = await this.shareableTask(taskId);
+		if (task.rootKind !== 'department' || task.rootId === null)
+			throw new ServiceError('invalid_target', 'Doar sarcinile unui departament pot fi partajate');
+		if (!canShareTask(actor, task))
+			throw new ServiceError('forbidden', 'Poți retrage doar partajările departamentului tău');
+		await this.db
+			.update(taskShares)
+			.set({ revokedAt: new Date().toISOString() })
+			.where(
+				and(
+					eq(taskShares.taskId, taskId),
+					eq(taskShares.departmentId, departmentId),
+					isNull(taskShares.revokedAt)
+				)
+			);
+		return this.taskShares(taskId);
+	}
+
+	/** The task row as the sharing gate reads it. */
+	private async shareableTask(taskId: number): Promise<TaskRef> {
+		const [task] = await this.db
+			.select({
+				rootKind: tasks.rootKind,
+				rootId: tasks.rootId,
+				createdBy: tasks.createdBy
+			})
+			.from(tasks)
+			.where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt)));
+		if (!task) throw new ServiceError('task_not_found', `Sarcina ${taskId} nu există`);
+		return task;
+	}
+
+	/** Active shares of one task, with the department names resolved. */
+	private async taskShares(taskId: number): Promise<TaskShare[]> {
+		const rows = await this.db
+			.select({ departmentId: taskShares.departmentId, createdAt: taskShares.createdAt })
+			.from(taskShares)
+			.innerJoin(departments, eq(taskShares.departmentId, departments.id))
+			.where(and(eq(taskShares.taskId, taskId), isNull(taskShares.revokedAt)))
+			.orderBy(taskShares.departmentId);
+		const out: TaskShare[] = [];
+		for (const row of rows) {
+			const [d] = await this.db
+				.select({ name: departments.name })
+				.from(departments)
+				.where(eq(departments.id, row.departmentId));
+			out.push({
+				departmentId: row.departmentId,
+				departmentName: d?.name ?? null,
+				sharedAt: toDate(row.createdAt).toISOString()
+			});
+		}
+		return out;
+	}
+
+	/** True while the task has at least one active share (§5.2 accept rule). */
+	private async hasActiveShare(taskId: number): Promise<boolean> {
+		const [row] = await this.db
+			.select({ id: taskShares.taskId })
+			.from(taskShares)
+			.where(and(eq(taskShares.taskId, taskId), isNull(taskShares.revokedAt)));
+		return row !== undefined;
+	}
+
+	/**
+	 * §5.2: on a shared task only the OWNING department's members may
+	 * accept/offer — the owner counts (supremacy). Enforced after the
+	 * visibility check, only when shares exist.
+	 */
+	private assertCanAcceptShared(
+		viewer: ActorContext,
+		task: { rootKind: string; rootId: number | null },
+		shared: boolean
+	): void {
+		if (!shared || task.rootKind !== 'department' || task.rootId === null) return;
+		if (isOwner(viewer) || viewer.departments.includes(task.rootId)) return;
+		throw new ServiceError(
+			'forbidden',
+			'Doar membrii departamentului care deține sarcina pot accepta-o'
+		);
 	}
 
 	// --- reminders & scheduled flips ---

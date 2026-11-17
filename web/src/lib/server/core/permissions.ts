@@ -228,6 +228,16 @@ export function canSuggestTask(actor: ActorContext): boolean {
 	return isOwner(actor) || isAdministrator(actor);
 }
 
+/**
+ * Sharing is an act of the OWNING department (§5.2): only department-rooted
+ * tasks can be shared, and only the owner or that department's own
+ * administrators may share/revoke. Read-only receivers never convert.
+ */
+export function canShareTask(actor: ActorContext, task: TaskRef): boolean {
+	if (task.rootKind !== 'department' || task.rootId === null) return false;
+	return isOwner(actor) || administers(actor, task.rootId);
+}
+
 /** Accepting a suggestion publishes it into the target (§5.1): the receiving
  * department's admins, or the project's lead — owner included. */
 export function canAcceptSuggestion(

@@ -2374,3 +2374,112 @@ describe('suggestion flow (Robotyaga §5.1)', () => {
 		expect(asOwner.map((s) => s.task.id)).toEqual([task.id]);
 	});
 });
+
+describe('shared tasks (Robotyaga §5.2)', () => {
+	let service: TaskService;
+	let client: ReturnType<typeof createClient>;
+	let dbUrl: string;
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-share-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+	});
+
+	async function setup() {
+		await service.bootstrapOwner(1);
+		const o = (await service.getVolunteerByTelegramId(1))!;
+		const adminX = await service.upsertVolunteer({ telegramId: 77 });
+		await service.setRole(adminX.id, 'administrator', o.id);
+		const outsider = await service.upsertVolunteer({ telegramId: 78 });
+		await service.setRole(outsider.id, 'administrator', o.id);
+		const mX = await service.upsertVolunteer({ telegramId: 42 });
+		const mY = await service.upsertVolunteer({ telegramId: 43 });
+		const deptX = await service.createDepartment('Dezvoltare', o.id);
+		const deptY = await service.createDepartment('Comunicare', o.id);
+		await service.addDepartmentMember(deptX.id, adminX.id, o.id);
+		await service.addDepartmentMember(deptX.id, mX.id, o.id);
+		await service.addDepartmentMember(deptY.id, mY.id, o.id);
+
+		// a dept-X-rooted task, born through a dept-bound chat (§10 producer)
+		const chat = await service.registerGroup({ chatId: -1001, title: 'X chat' });
+		await service.updateGroup(chat.id, { linkKind: 'department', linkId: deptX.id });
+		const task = await service.createTask({ title: 'a x', groupChatId: -1001 }, o.id);
+		return { o, adminX, outsider, mX, mY, deptX, deptY, task };
+	}
+
+	it('sharing grants read-only visibility; only the owning department accepts', async () => {
+		const { o, mX, mY, deptY, task } = await setup();
+		const mYctx = (await service.loadActorContext(mY.id))!;
+
+		// before: Y cannot even see it
+		expect(await service.getTask(task.id, mYctx)).toBeNull();
+
+		await service.shareTask(task.id, deptY.id, o.id);
+		const seen = await service.getTask(task.id, mYctx);
+		expect(seen).not.toBeNull();
+		expect(seen?.shares.map((s) => s.departmentId)).toEqual([deptY.id]);
+		expect(seen?.shares[0].departmentName).toBe('Comunicare');
+		expect((await service.listTasksForVolunteer(mY.id)).tasks.map((t) => t.id)).toContain(task.id);
+
+		// Y may use it in blocking relations — visibility (added above) is the
+		// only gate for dependency edges, so this works by construction.
+		// Y cannot accept it
+		await expect(service.claimTask(task.id, mY.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+		// Y cannot edit it
+		await expect(service.updateTask(task.id, mY.id, { title: 'preluat' })).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+
+		// X members can accept
+		const claimed = await service.claimTask(task.id, mX.id);
+		expect(claimed.status).toBe('working');
+		expect((await service.getTask(task.id))?.assigneeIds).toContain(mX.id);
+	});
+
+	it('only the owning department shares and revokes; shares re-share idempotently', async () => {
+		const { o, adminX, outsider, deptX, deptY, task } = await setup();
+
+		// non-owning admins cannot share
+		await expect(service.shareTask(task.id, deptY.id, outsider.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+
+		// the owning dept's own admin CAN (setup put adminX in deptX)
+		const shared = await service.shareTask(task.id, deptY.id, adminX.id);
+		expect(shared.map((s) => s.departmentId)).toEqual([deptY.id]);
+
+		// re-share while active = no duplicate
+		await service.shareTask(task.id, deptY.id, o.id);
+		expect((await service.getTask(task.id))?.shares).toHaveLength(1);
+
+		// self-share and non-dept roots are refused
+		await expect(service.shareTask(task.id, deptX.id, o.id)).rejects.toMatchObject({
+			code: 'invalid_target'
+		} satisfies Partial<ServiceError>);
+		const globalTask = await service.createTask({ title: 'global' }, o.id);
+		await expect(service.shareTask(globalTask.id, deptY.id, o.id)).rejects.toMatchObject({
+			code: 'invalid_target'
+		} satisfies Partial<ServiceError>);
+		await expect(service.shareTask(task.id, 9999, o.id)).rejects.toMatchObject({
+			code: 'department_not_found'
+		} satisfies Partial<ServiceError>);
+
+		// revoke empties the list and re-locks Y out; re-share reopens
+		const mY = await service.upsertVolunteer({ telegramId: 43 });
+		const mYctx = (await service.loadActorContext(mY.id))!;
+		expect(await service.getTask(task.id, mYctx)).not.toBeNull();
+		await service.revokeShare(task.id, deptY.id, adminX.id);
+		expect((await service.getTask(task.id))?.shares).toHaveLength(0);
+		expect(await service.getTask(task.id, mYctx)).toBeNull();
+		await expect(service.claimTask(task.id, mY.id)).rejects.toMatchObject({
+			code: 'task_not_found'
+		} satisfies Partial<ServiceError>);
+
+		await service.shareTask(task.id, deptY.id, o.id);
+		expect(await service.getTask(task.id, mYctx)).not.toBeNull();
+	});
+});

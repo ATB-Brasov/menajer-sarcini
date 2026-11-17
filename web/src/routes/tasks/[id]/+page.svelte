@@ -300,8 +300,65 @@
 		task?.suggestion?.status === 'pending' && me !== null && task.suggestion.suggestedBy !== me.id
 	);
 
+	// --- shared tasks (§5.2) ---
+	let showSharePicker = $state(false);
+	let shareSel = $state('');
+
+	/** Sharing is an act of the owning department (owner or its admins). */
+	const canShare = $derived(
+		me !== null && isAdmin(me.role) && task !== null && task.rootKind === 'department'
+	);
+
+	async function openSharePicker() {
+		menuOpen = false;
+		showSharePicker = true;
+		if (deptOpts.length === 0) {
+			try {
+				deptOpts = await api.listDepartments();
+			} catch {
+				/* empty picker explains itself */
+			}
+		}
+		await tick();
+	}
+
+	async function sendShare() {
+		if (!task || !shareSel || busy) return;
+		busy = true;
+		error = null;
+		try {
+			await api.shareTask(task.id, Number(shareSel));
+			haptic('success');
+			showSharePicker = false;
+			shareSel = '';
+			await invalidateAll();
+		} catch (e) {
+			haptic('error');
+			error = e instanceof Error ? e.message : String(e);
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function revokeShare(departmentId: number) {
+		if (busy) return;
+		busy = true;
+		error = null;
+		try {
+			await api.revokeShare(task!.id, departmentId);
+			haptic('success');
+			await invalidateAll();
+		} catch (e) {
+			haptic('error');
+			error = e instanceof Error ? e.message : String(e);
+		} finally {
+			busy = false;
+		}
+	}
+
+	// declared last: folds in canSuggest + canShare above
 	const showMenu = $derived(
-		Boolean(task) && (canEdit || canSuggest || blockerCandidates.length > 0)
+		Boolean(task) && (canEdit || canSuggest || canShare || blockerCandidates.length > 0)
 	);
 
 	async function openSuggestPicker() {
@@ -386,6 +443,9 @@
 				{/if}
 				{#if canSuggest}
 					<button class={menuItem} onclick={openSuggestPicker}>Sugerează către…</button>
+				{/if}
+				{#if canShare}
+					<button class={menuItem} onclick={openSharePicker}>Partajează cu…</button>
 				{/if}
 				{#if blockerCandidates.length > 0}
 					<button class={menuItem} onclick={openBlockerPicker}>Blochează pe…</button>
@@ -620,6 +680,57 @@
 					type="button"
 					class="btn-small btn-secondary"
 					onclick={() => (showSuggestPicker = false)}>Renunță</button
+				>
+			</div>
+		</div>
+	{/if}
+
+	<!-- §5.2: active read-only shares, revocable by the owning department -->
+	{#if task.shares.length > 0}
+		<div class="bg-tg-secondary mb-4 rounded-[10px] p-3 text-sm">
+			{#each task.shares as s (s.departmentId)}
+				<div class="flex items-center justify-between gap-2 py-0.5">
+					<span>
+						Partajat cu <strong>«{s.departmentName ?? `#${s.departmentId}`}»</strong>
+						<span class="text-hint text-xs">· doar citire</span>
+					</span>
+					{#if canShare}
+						<button
+							type="button"
+							class="text-tg-danger bg-transparent p-0 text-base leading-none"
+							title="Retrage partajarea"
+							disabled={busy}
+							onclick={() => revokeShare(s.departmentId)}>×</button
+						>
+					{/if}
+				</div>
+			{/each}
+		</div>
+	{/if}
+
+	{#if showSharePicker}
+		<div class="bg-tg-secondary mb-4 rounded-[10px] p-3">
+			<p class="text-hint pb-2 text-xs">
+				Membrii departamentului văd sarcina doar-citire (o pot folosi în blocaje) — doar
+				departamentul tău o poate accepta sau edita.
+			</p>
+			<div class="flex gap-2">
+				<select class="min-w-0 flex-1" bind:value={shareSel}>
+					<option value="">Alege departamentul…</option>
+					{#each deptOpts.filter((d) => d.id !== task.rootId) as d (d.id)}
+						<option value={String(d.id)}>{d.name}</option>
+					{/each}
+					{#if deptOpts.filter((d) => d.id !== task.rootId).length === 0}
+						<option value="">(niciun alt departament)</option>
+					{/if}
+				</select>
+				<button class="btn-small" disabled={busy || !shareSel} onclick={sendShare}>
+					Partajează
+				</button>
+				<button
+					type="button"
+					class="btn-small btn-secondary"
+					onclick={() => (showSharePicker = false)}>Renunță</button
 				>
 			</div>
 		</div>

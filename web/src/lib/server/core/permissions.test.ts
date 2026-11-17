@@ -16,6 +16,7 @@ import {
 	canJoinProject,
 	canLinkChat,
 	canModifyMember,
+	canShareTask,
 	canSuggestTask,
 	canWriteDepartmentMembership,
 	isTaskmaster,
@@ -248,6 +249,22 @@ describe('permission engine — suggestions, tags, chats', () => {
 		expect(canSuggestTask(adminBare)).toBe(true);
 		expect(canSuggestTask(stranger)).toBe(false);
 		expect(canSuggestTask(leadOfP1)).toBe(false);
+	});
+
+	it('sharing: owning dept only — owner, that dept own admins, dept-rooted tasks (§5.2)', () => {
+		const deptTask: TaskRef = { rootKind: 'department', rootId: 1, createdBy: 6 };
+		const projectTask: TaskRef = { rootKind: 'project', rootId: 1, createdBy: 6 };
+		const globalTask: TaskRef = { rootKind: 'global', rootId: null, createdBy: 6 };
+
+		expect(canShareTask(owner, deptTask)).toBe(true);
+		expect(canShareTask(adminOfD1, deptTask)).toBe(true); // admin + member of X
+		expect(canShareTask(adminBare, deptTask)).toBe(false);
+		expect(canShareTask(adminOfD2, deptTask)).toBe(false); // other dept
+		expect(canShareTask(memberOfD1, deptTask)).toBe(false); // membership ≠ admin
+		expect(canShareTask(leadOfP1, deptTask)).toBe(false);
+		// only dept-rooted tasks are shareable
+		expect(canShareTask(owner, globalTask)).toBe(false);
+		expect(canShareTask(owner, projectTask)).toBe(false);
 	});
 
 	it('accepting a suggestion: receiving dept admins, project leads, owner (§5.1)', () => {

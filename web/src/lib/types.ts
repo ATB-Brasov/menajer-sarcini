@@ -216,6 +216,13 @@ export interface TaskListItem extends Task {
 }
 
 /** Full task-page payload: list data plus notes and the subtask list. */
+/** Active share of a task with a department (§5.2) as the UI sees it. */
+export interface TaskShare {
+	departmentId: number;
+	departmentName: string | null;
+	sharedAt: string;
+}
+
 /** Active suggestion on a task (Robotyaga §5.1) as the UI sees it. */
 export interface TaskSuggestion {
 	id: number;
@@ -238,6 +245,8 @@ export interface TaskDetail extends TaskListItem {
 	subtasks: Task[];
 	/** The task's active suggestion, when it is inside the flow (§5.1). */
 	suggestion: TaskSuggestion | null;
+	/** Active read-only shares with other departments (§5.2). */
+	shares: TaskShare[];
 }
 
 /** Human-readable points breakdown, e.g. for the task page. */

@@ -21,6 +21,7 @@ import {
 	type TaskStatus,
 	type TaskRootKind,
 	type TaskSuggestion,
+	type TaskShare,
 	type Volunteer,
 	type VolunteerRole
 } from '$lib/types';
@@ -117,6 +118,15 @@ export const api = {
 
 	listSuggestions: () =>
 		request<{ suggestion: TaskSuggestion; task: TaskListItem }[]>('/api/suggestions'),
+
+	shareTask: (id: number, departmentId: number) =>
+		request<TaskShare[]>(`/api/tasks/${id}/share`, {
+			method: 'PUT',
+			body: JSON.stringify({ departmentId })
+		}),
+
+	revokeShare: (id: number, departmentId: number) =>
+		request<TaskShare[]>(`/api/tasks/${id}/share/${departmentId}`, { method: 'DELETE' }),
 
 	listCandidates: (id: number) => request<Volunteer[]>(`/api/tasks/${id}/candidates`),
 
