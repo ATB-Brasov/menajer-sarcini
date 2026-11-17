@@ -31,6 +31,9 @@ export function createScheduledJobs(bot: Bot, service: TaskService) {
 					// so we don't retry forever.
 				}
 			}
+			// §5.3/D11: every accepter gets a DM regardless of overrides —
+			// queued here, drained by the outbox loop below in the same run.
+			await service.remindAccepters(task.id, copy);
 			await service.markReminded(task.id);
 		}
 
@@ -44,6 +47,5 @@ export function createScheduledJobs(bot: Bot, service: TaskService) {
 			}
 		}
 	}
-
 	return { run };
 }

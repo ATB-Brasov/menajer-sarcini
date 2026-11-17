@@ -7,6 +7,7 @@ import {
 	departments,
 	groups,
 	notes,
+	notificationOverrides,
 	notifications,
 	passwordResets,
 	pointsEvents,
@@ -21,6 +22,7 @@ import {
 	taskmasterScopes,
 	taskShares,
 	taskSuggestions,
+	tags,
 	tasks,
 	volunteers,
 	type VolunteerRole
@@ -874,7 +876,8 @@ export class TaskService {
 		}
 
 		const task = toTask(row);
-		if (task.projectId) await this.notifyProjectTaskCreated(task, actorId);
+		// Discovery stream (§9/D12): filter is applied per recipient inside.
+		await this.notifyDiscovery(task, actorId);
 		return task;
 	}
 
@@ -2154,6 +2157,8 @@ export class TaskService {
 				.update(taskSuggestions)
 				.set({ status: 'accepted', decidedAt: now })
 				.where(eq(taskSuggestions.id, suggestion.id));
+			// Root transferred → discovery into the NEW scope (§5.1 step 3).
+			await this.notifyDiscovery(toTask(updated), actorId);
 			return toTask(updated);
 		}
 
@@ -2463,20 +2468,113 @@ export class TaskService {
 		await this.db.insert(notifications).values({ volunteerId, text });
 	}
 
-	/** Queues "new task in project" to every follower except the actor. */
-	private async notifyProjectTaskCreated(task: Task, actorId?: number): Promise<void> {
-		if (!task.projectId) return;
-		const project = await this.getProject(task.projectId);
-		if (!project) return;
-		const followers = await this.db
-			.select({ volunteerId: projectMembers.memberId })
-			.from(projectMembers)
-			.where(eq(projectMembers.projectId, task.projectId));
-		const text = `📢 Sarcină nouă în «${project.title}»: #${task.id} ${task.title}`;
-		for (const { volunteerId } of followers) {
-			if (volunteerId === actorId) continue;
-			await this.enqueueNotification(volunteerId, text);
+	/**
+	 * DISCOVERY stream (Robotyaga §9 + decision D12): DMs every active
+	 * member who can SEE the task and whose overrides want it —
+	 * visibility-wins (any `all` match beats `none`), default = urgent only.
+	 * Also posts into the linked chat of the task's own level (§10): urgent
+	 * only, no per-chat overrides (D13). Directed events never route here.
+	 */
+	private async notifyDiscovery(task: Task, actorId?: number): Promise<void> {
+		// Tag scope ids: the task's tag names through the registry (a name may
+		// exist at several scopes — following any of them counts). Unknown
+		// names simply have no followers yet → no rows to match.
+		const tagIds = new Set<number>();
+		if (task.tags.length > 0) {
+			const rows = await this.db
+				.select({ id: tags.id })
+				.from(tags)
+				.where(inArray(tags.name, task.tags));
+			for (const r of rows) tagIds.add(r.id);
 		}
+
+		const deptScope = task.rootKind === 'department' ? task.rootId : null;
+		const projScope = task.rootKind === 'project' ? task.rootId : null;
+
+		// One pass over overrides, grouped per member.
+		const overrides = await this.db.select().from(notificationOverrides);
+		const byMember = new Map<number, typeof overrides>();
+		for (const o of overrides) {
+			const list = byMember.get(o.memberId) ?? [];
+			list.push(o);
+			byMember.set(o.memberId, list);
+		}
+
+		const text = await this.discoveryText(task);
+		const members = await this.db.select().from(volunteers).where(eq(volunteers.active, true));
+		for (const m of members) {
+			if (m.id === actorId) continue;
+			const ctx = await this.loadActorContext(m.id);
+			if (!ctx) continue;
+			// Visibility first: discovery can only reach the task's audience.
+			const [seen] = await this.db
+				.select({ id: tasks.id })
+				.from(tasks)
+				.where(and(eq(tasks.id, task.id), this.visibilityFilter(ctx)));
+			if (!seen) continue;
+
+			let muted = false;
+			let wanted = false;
+			for (const o of byMember.get(m.id) ?? []) {
+				const matches =
+					(o.scopeKind === 'department' && o.scopeId === deptScope) ||
+					(o.scopeKind === 'project' && o.scopeId === projScope) ||
+					(o.scopeKind === 'tag' && tagIds.has(o.scopeId));
+				if (!matches) continue;
+				if (o.mode === 'all') {
+					wanted = true;
+					break; // visibility-wins: a muted category never suppresses
+				}
+				muted = true;
+			}
+			if (wanted || (!muted && task.importance === 'urgent'))
+				await this.enqueueNotification(m.id, text);
+		}
+
+		// §10 level chats: urgent discovery only, no per-chat overrides (D13).
+		if (task.importance === 'urgent') {
+			const chats = await this.db.select().from(groups);
+			for (const g of chats) {
+				const matches =
+					(g.linkKind === 'org' && task.rootKind === 'global') ||
+					(g.linkKind === 'department' &&
+						task.rootKind === 'department' &&
+						g.linkId === task.rootId) ||
+					(g.linkKind === 'project' && task.rootKind === 'project' && g.linkId === task.rootId);
+				if (matches) notifyGroup(g.chatId, text);
+			}
+		}
+	}
+
+	/** Discovery headline, with the root's name when it has one. */
+	private async discoveryText(task: Task): Promise<string> {
+		if (task.rootKind === 'department' && task.rootId !== null) {
+			const [d] = await this.db
+				.select({ name: departments.name })
+				.from(departments)
+				.where(eq(departments.id, task.rootId));
+			return `📢 Sarcină nouă în «${d?.name ?? `departamentul ${task.rootId}`}»: #${task.id} ${task.title}`;
+		}
+		if (task.rootKind === 'project' && task.rootId !== null) {
+			const [p] = await this.db
+				.select({ title: projects.title })
+				.from(projects)
+				.where(eq(projects.id, task.rootId));
+			return `📢 Sarcină nouă în «${p?.title ?? `proiectul ${task.rootId}`}»: #${task.id} ${task.title}`;
+		}
+		return `📢 Sarcină nouă: #${task.id} ${task.title}`;
+	}
+
+	/**
+	 * DIRECTED stream + §5.3/D11: DM every accepter of a due task — always,
+	 * regardless of importance and overrides (reminders cannot be disabled).
+	 */
+	async remindAccepters(taskId: number, text: string): Promise<void> {
+		const accepters = await this.db
+			.select({ volunteerId: taskAssignees.volunteerId })
+			.from(taskAssignees)
+			.where(eq(taskAssignees.taskId, taskId));
+		for (const { volunteerId } of accepters) await this.enqueueNotification(volunteerId, text);
 	}
 
 	/** Queues "task got an assignee" to every follower except the assignee and actor. */

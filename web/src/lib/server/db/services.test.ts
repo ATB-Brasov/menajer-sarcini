@@ -1225,21 +1225,29 @@ describe('phase 2 — notifications', () => {
 		return (await service.getVolunteerByTelegramId(1))!;
 	}
 
-	it('notifies project followers on task creation and assignment', async () => {
+	it('discovery on creation is urgent-only by default; assignment stays directed', async () => {
 		const admin = await owner();
 		const follower = await service.upsertVolunteer({ telegramId: 42, firstName: 'Ana' });
 		const project = await service.createProject({ title: 'Campanie' }, admin.id);
 		await service.followProject(project.id, follower.id);
 
-		// creation notifies the follower, not the actor
-		const task = await service.createTask({ title: 'afiș', projectId: project.id }, admin.id);
+		// §9 default: a NORMAL project task reaches nobody on creation
+		await service.createTask({ title: 'obișnuit', projectId: project.id }, admin.id);
+		expect(await service.pendingNotifications()).toEqual([]);
+
+		// urgent → discovery DM to the follower (visibility + no override →
+		// default urgent passes), not to the actor
+		const task = await service.createTask(
+			{ title: 'afiș', projectId: project.id, importance: 'urgent' },
+			admin.id
+		);
 		let pending = await service.pendingNotifications();
 		expect(pending).toHaveLength(1);
 		expect(pending[0].telegramId).toBe(42);
 		expect(pending[0].text).toContain('afiș');
 		expect(pending[0].text).toContain('Campanie');
 
-		// claiming notifies the follower, not the assignee
+		// claiming notifies the follower, not the assignee (directed stream)
 		await service.markNotificationsSent(pending.map((n) => n.id));
 		await service.claimTask(task.id, admin.id);
 		pending = await service.pendingNotifications();
@@ -1257,18 +1265,23 @@ describe('phase 2 — notifications', () => {
 		const project = await service.createProject({ title: 'Campanie' }, admin.id);
 		await service.followProject(project.id, webOnly.volunteer.id);
 
-		await service.createTask({ title: 'afiș', projectId: project.id }, admin.id);
-		// no telegram id → nothing queued, nothing deliverable
+		// urgent would qualify for discovery — still nothing without Telegram
+		await service.createTask(
+			{ title: 'afiș', projectId: project.id, importance: 'urgent' },
+			admin.id
+		);
 		expect(await service.pendingNotifications()).toEqual([]);
 		expect(await service.listNotifications(webOnly.volunteer.id)).toEqual([]);
 	});
 
-	it('non-project tasks never enqueue notifications', async () => {
+	it('normal tasks stay silent without overrides, even claimed', async () => {
 		const admin = await owner();
 		const follower = await service.upsertVolunteer({ telegramId: 42 });
 		const project = await service.createProject({ title: 'Campanie' }, admin.id);
 		await service.followProject(project.id, follower.id);
 
+		// §9: default = urgent only; claiming a global task is directed but
+		// project-scoped DMs only exist for project tasks → nothing queues
 		const plain = await service.createTask({ title: 'afară din proiect' }, admin.id);
 		await service.claimTask(plain.id, admin.id);
 		expect(await service.pendingNotifications()).toEqual([]);
@@ -1364,6 +1377,211 @@ describe('group notifications on refuse', () => {
 		expect(pending[0].volunteerId).toBe(admin.id);
 		expect(pending[0].text).toContain('disponibilă');
 		expect(pending[0].text).toContain('#' + task.id);
+	});
+});
+
+describe('two-stream notification router (Robotyaga §9/§10/§5.3)', () => {
+	let service: TaskService;
+	let client: ReturnType<typeof createClient>;
+	let dbUrl: string;
+	let sent: { chatId: number; text: string }[];
+
+	beforeEach(async () => {
+		dbUrl = `file:${process.cwd()}/../../tmp/opencode/atbot-router-${Date.now()}-${Math.random().toString(36).slice(2)}.db`;
+		await runMigrations(dbUrl);
+		client = createClient({ url: dbUrl });
+		service = new TaskService(drizzle(client, { schema }));
+		sent = [];
+		setGroupMessenger((chatId, text) => {
+			sent.push({ chatId, text });
+			return Promise.resolve();
+		});
+	});
+
+	afterEach(() => {
+		setGroupMessenger(null);
+	});
+
+	async function owner() {
+		await service.bootstrapOwner(1);
+		return (await service.getVolunteerByTelegramId(1))!;
+	}
+
+	async function addOverride(
+		memberId: number,
+		kind: 'department' | 'project' | 'tag',
+		scopeId: number,
+		mode: 'all' | 'none'
+	): Promise<void> {
+		await client.execute(
+			`INSERT INTO notification_overrides (member_id, scope_kind, scope_id, mode, created_at)
+			 VALUES (${memberId}, '${kind}', ${scopeId}, '${mode}', '2026-01-01T00:00:00.000Z')`
+		);
+	}
+
+	const queued = async () =>
+		(await service.pendingNotifications()).map((n) => n.volunteerId).sort((a, b) => a - b);
+
+	it('urgent reaches every visible member except the actor; normal reaches none', async () => {
+		const o = await owner();
+		const m1 = await service.upsertVolunteer({ telegramId: 42 });
+		const m2 = await service.upsertVolunteer({ telegramId: 43 });
+
+		await service.createTask({ title: 'urgent', importance: 'urgent' }, o.id);
+		expect(await queued()).toEqual([m1.id, m2.id].sort((a, b) => a - b));
+
+		await service.markNotificationsSent((await service.pendingNotifications()).map((n) => n.id));
+		await service.createTask({ title: 'normal' }, o.id); // §9 default: silent
+		expect(await queued()).toEqual([]);
+	});
+
+	it('department overrides: all invites, none silences even urgent, any-all beats none', async () => {
+		const o = await owner();
+		const mA = await service.upsertVolunteer({ telegramId: 42 }); // override all
+		const mB = await service.upsertVolunteer({ telegramId: 43 }); // override none
+		const mC = await service.upsertVolunteer({ telegramId: 44 }); // all + none conflict
+		const outsider = await service.upsertVolunteer({ telegramId: 45 }); // not in dept
+		const dept = await service.createDepartment('Dezvoltare', o.id);
+		for (const m of [mA, mB, mC]) await service.addDepartmentMember(dept.id, m.id, o.id);
+		await addOverride(mA.id, 'department', dept.id, 'all');
+		await addOverride(mB.id, 'department', dept.id, 'none');
+
+		// dept-rooted task through a bound chat (§10 producer)
+		const chat = await service.registerGroup({ chatId: -1001, title: 'D' });
+		await service.updateGroup(chat.id, { linkKind: 'department', linkId: dept.id });
+
+		// NORMAL: default silent — only an 'all' override invites mA
+		await service.createTask({ title: 'cald', groupChatId: -1001, tags: ['eticheta'] }, o.id);
+		expect(await queued()).toEqual([mA.id]);
+
+		// URGENT: default would reach all VISIBLE — 'none' silences mB,
+		// outsiders are invisible, mC joins via an 'all' on the dept
+		await service.markNotificationsSent((await service.pendingNotifications()).map((n) => n.id));
+		await addOverride(mC.id, 'department', dept.id, 'all');
+		await service.createTask(
+			{ title: 'fierbinte', groupChatId: -1001, importance: 'urgent' },
+			o.id
+		);
+		expect(await queued()).toEqual([mA.id, mC.id].sort((a, b) => a - b));
+		// (mB: dept-none beats the urgent default; outsider: not visible at all)
+
+		// visibility-wins: a member muted on the dept but 'all' on the task tag
+		await service.markNotificationsSent((await service.pendingNotifications()).map((n) => n.id));
+		const registry = await client.execute(
+			`INSERT INTO tags (org_id, name, scope_kind, scope_id, created_at)
+			 VALUES (1, 'eticheta', 'global', 0, '2026-01-01T00:00:00.000Z') RETURNING id`
+		);
+		const tagId = Number(registry.rows[0].id);
+		await addOverride(mC.id, 'tag', tagId, 'none'); // none on tag + all on dept
+		await addOverride(outsider.id, 'tag', tagId, 'all'); // tag-all but invisible → no DM
+		await service.createTask(
+			{ title: 'conflict', groupChatId: -1001, tags: ['eticheta'], importance: 'urgent' },
+			o.id
+		);
+		// mC: dept-all wins over tag-none; outsider: tag-all cannot beat invisibility
+		expect(await queued()).toEqual([mA.id, mC.id].sort((a, b) => a - b));
+	});
+
+	it('tag overrides reach members on global tasks via the registry (§8/D4)', async () => {
+		const o = await owner();
+		const follower = await service.upsertVolunteer({ telegramId: 42 });
+		const other = await service.upsertVolunteer({ telegramId: 43 });
+		const registry = await client.execute(
+			`INSERT INTO tags (org_id, name, scope_kind, scope_id, created_at)
+			 VALUES (1, 'social', 'global', 0, '2026-01-01T00:00:00.000Z') RETURNING id`
+		);
+		const tagId = Number(registry.rows[0].id);
+		await addOverride(follower.id, 'tag', tagId, 'all');
+
+		// NORMAL global task with the followed tag → follower only
+		await service.createTask({ title: 'postare', tags: ['social'] }, o.id);
+		expect(await queued()).toEqual([follower.id]);
+
+		// a tag nobody registered an override for stays default-silent
+		await service.markNotificationsSent((await service.pendingNotifications()).map((n) => n.id));
+		await service.createTask({ title: 'altele', tags: ['necunoscut'] }, o.id);
+		expect(await queued()).toEqual([]);
+		expect(await service.listNotifications(other.id)).toEqual([]);
+	});
+
+	it('level chats get urgent discovery for their own level only (§10/D13)', async () => {
+		const o = await owner();
+		const project = await service.createProject({ title: 'Campanie' }, o.id);
+		const dept = await service.createDepartment('Dezvoltare', o.id);
+
+		await service.registerGroup({ chatId: -1001, title: 'org' });
+		const projChat = await service.registerGroup({ chatId: -1002, title: 'proj' });
+		await service.updateGroup(projChat.id, { linkKind: 'project', linkId: project.id });
+		const deptChat = await service.registerGroup({ chatId: -1003, title: 'dept' });
+		await service.updateGroup(deptChat.id, { linkKind: 'department', linkId: dept.id });
+
+		// urgent GLOBAL → org chat only
+		await service.createTask({ title: 'gata', importance: 'urgent' }, o.id);
+		expect(sent.map((s) => s.chatId)).toEqual([-1001]);
+		sent = [];
+
+		// normal global → no chat post at all (urgent-only default for chats)
+		await service.createTask({ title: 'încet' }, o.id);
+		expect(sent).toEqual([]);
+
+		// urgent PROJECT task → only the project-bound chat
+		await service.createTask(
+			{ title: 'proiect', projectId: project.id, importance: 'urgent' },
+			o.id
+		);
+		expect(sent.map((s) => s.chatId)).toEqual([-1002]);
+		sent = [];
+
+		// urgent DEPT task (created in the dept chat) → only that chat, and it
+		// appears exactly once even though the chat is both origin and level link
+		await service.createTask(
+			{ title: 'departament', groupChatId: -1003, importance: 'urgent' },
+			o.id
+		);
+		expect(sent.map((s) => s.chatId)).toEqual([-1003]);
+	});
+
+	it('accepting a suggestion fires discovery into the receiving scope', async () => {
+		const o = await owner();
+		const receiver = await service.upsertVolunteer({ telegramId: 42 });
+		await service.setRole(receiver.id, 'administrator', o.id);
+		const member = await service.upsertVolunteer({ telegramId: 44 });
+		const outsider = await service.upsertVolunteer({ telegramId: 43 });
+		const dept = await service.createDepartment('Dezvoltare', o.id);
+		await service.addDepartmentMember(dept.id, receiver.id, o.id);
+		await service.addDepartmentMember(dept.id, member.id, o.id);
+		await addOverride(member.id, 'department', dept.id, 'all');
+
+		// NORMAL global → silent; transferring it into the dept must re-run
+		// discovery for the NEW scope only (and skip the deciding receiver)
+		const task = await service.createTask({ title: 'transferat' }, o.id);
+		expect(await queued()).toEqual([]);
+		await service.suggestTask(task.id, 'department', dept.id, o.id);
+		expect(await queued()).toEqual([]); // pending stays caged
+		await service.decideSuggestion(task.id, true, receiver.id);
+		expect(await queued()).toEqual([member.id]); // dept-all member; receiver is the decider
+		expect(await service.listNotifications(outsider.id)).toEqual([]);
+	});
+
+	it('remindAccepters DMs every accepter regardless of overrides (§5.3/D11)', async () => {
+		const o = await owner();
+		const v1 = await service.upsertVolunteer({ telegramId: 42 });
+		const v2 = await service.upsertVolunteer({ telegramId: 43 });
+		const registry = await client.execute(
+			`INSERT INTO tags (org_id, name, scope_kind, scope_id, created_at)
+			 VALUES (1, 'hr', 'global', 0, '2026-01-01T00:00:00.000Z') RETURNING id`
+		);
+		await addOverride(v2.id, 'tag', Number(registry.rows[0].id), 'none');
+
+		const task = await service.createTask({ title: 'cu termen', tags: ['hr'] }, o.id);
+		await service.claimTask(task.id, v1.id);
+		await service.claimTask(task.id, v2.id);
+		await service.markNotificationsSent((await service.pendingNotifications()).map((n) => n.id));
+
+		await service.remindAccepters(task.id, '⏳ în 24h');
+		// both accepters — the tag-none override cannot mute a reminder
+		expect(await queued()).toEqual([v1.id, v2.id].sort((a, b) => a - b));
+		expect(await service.listNotifications(o.id)).toEqual([]); // never accepted → nothing
 	});
 });
 
