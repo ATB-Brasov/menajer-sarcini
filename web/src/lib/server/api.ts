@@ -14,6 +14,7 @@ const createSchema = z.object({
 	deadline: z.string().datetime({ offset: true }).nullable().optional(),
 	parentId: z.number().int().positive().nullable().optional(),
 	projectId: z.number().int().positive().nullable().optional(),
+	departmentId: z.number().int().positive().nullable().optional(),
 	neededAssignees: z.number().int().positive().nullable().optional(),
 	requiresApproval: z.boolean().optional(),
 	bonus: z.number().int().min(0).max(1000).optional(),

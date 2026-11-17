@@ -10,8 +10,14 @@ import { setupBotUi } from '$lib/server/bot/setup';
 import { setGroupMessenger } from '$lib/server/group-notifier';
 import { setUserMessenger } from '$lib/server/user-messenger';
 
-let started = false;
-let initPromise: Promise<void> | null = null;
+// Survive dev-HMR module re-evaluation: these live on globalThis so a fresh
+// module copy (vite full reload) reuses the already-running bot instead of
+// starting a second long-poller (grammY dies with "terminated by other
+// getUpdates request"). A failed boot clears the promise for retry.
+const boot = globalThis as typeof globalThis & {
+	__atbotStarted?: boolean;
+	__atbotInit?: Promise<void> | null;
+};
 
 /**
  * Runs once at server startup (before listening), with dynamic env set.
@@ -23,13 +29,13 @@ let initPromise: Promise<void> | null = null;
  * forgotten so the next caller can retry.
  */
 export function init(): Promise<void> {
-	if (!initPromise) {
-		initPromise = initApp().catch((err) => {
-			initPromise = null;
+	if (!boot.__atbotInit) {
+		boot.__atbotInit = initApp().catch((err) => {
+			boot.__atbotInit = null;
 			throw err;
 		});
 	}
-	return initPromise;
+	return boot.__atbotInit;
 }
 
 async function initApp(): Promise<void> {
@@ -49,8 +55,8 @@ async function initApp(): Promise<void> {
 	const token = env.BOT_TOKEN;
 	const looksReal = token && /^\d+:[\w-]{30,}$/.test(token);
 
-	if (looksReal && !started) {
-		started = true; // guard against dev-HMR double start
+	if (looksReal && !boot.__atbotStarted) {
+		boot.__atbotStarted = true; // guard against dev-HMR double start
 		const bot = createBot(token, service, env.WEBAPP_URL, env.MINIAPP_SHORT_NAME);
 		await setupBotUi(bot);
 		setGroupMessenger((chatId, text) => bot.api.sendMessage(chatId, text));

@@ -34,6 +34,7 @@
 	const canClaim = $derived(
 		task.status !== 'finished' &&
 			task.status !== 'canceled' &&
+			!task.inFlow &&
 			!isAssignee &&
 			!task.requiresApproval &&
 			(task.neededAssignees === null || task.assigneeIds.length < task.neededAssignees)
@@ -41,6 +42,7 @@
 	const canRaiseHand = $derived(
 		task.status !== 'finished' &&
 			task.status !== 'canceled' &&
+			!task.inFlow &&
 			!isAssignee &&
 			task.requiresApproval &&
 			onhand !== undefined
@@ -127,6 +129,9 @@
 	{/if}
 
 	<div class="text-hint flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+		{#if task.shared}
+			<span class="badge">partajat</span>
+		{/if}
 		{#if task.importance !== 'normal'}
 			<span class={task.importance === 'urgent' ? 'text-danger' : ''}>
 				{IMPORTANCE_LABELS[task.importance]}

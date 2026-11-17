@@ -8,6 +8,8 @@
 	import {
 		compareTasks,
 		SORT_DEFAULT_DIR,
+		IMPORTANCE_LABELS,
+		TASK_SORT_OPTIONS,
 		type SortDirection,
 		type TaskSortKey,
 		type ImportanceFilter
@@ -66,6 +68,36 @@
 		if (key !== 'relevance') sortDir = SORT_DEFAULT_DIR[key];
 	}
 
+	// One compact summary bar replaces the old three chip rows; filters, tags
+	// and sort unfold from it so a phone screen isn't crammed by default.
+	let controlsOpen = $state(false);
+	let tagsOpen = $state(false);
+
+	/** Everything off the defaults, shown in the collapsed bar after the filter name. */
+	const activeSummary = $derived.by(() => {
+		const parts: string[] = [];
+		if (tag !== null) parts.push(`#${tag}`);
+		if (importance !== 'all') parts.push(IMPORTANCE_LABELS[importance]);
+		if (sort !== 'relevance') {
+			const label = TASK_SORT_OPTIONS.find((opt) => opt.id === sort)?.label ?? '';
+			parts.push(`${label} ${sortDir === 'asc' ? '↑' : '↓'}`);
+		}
+		return parts;
+	});
+	const isDefaultView = $derived(
+		filter === 'active' && tag === null && importance === 'all' && sort === 'relevance'
+	);
+	const filterLabel = $derived(FILTERS.find((f) => f.id === filter)?.label ?? FILTERS[0].label);
+
+	/** Back to the first paint: default filter, no tag, importance or sort. */
+	function resetFilters() {
+		filter = 'active';
+		tag = null;
+		sort = 'relevance';
+		sortDir = SORT_DEFAULT_DIR.id;
+		importance = 'all';
+	}
+
 	/** All tags in use, most common first (derived client-side). */
 	const allTags = $derived.by(() => {
 		const entries: [string, number][] = [];
@@ -78,6 +110,11 @@
 		}
 		return entries.sort((a, b) => b[1] - a[1]).map(([t]) => t);
 	});
+
+	/** Tags beyond the first batch hide behind a disclosure so the panel stays short. */
+	const TAG_PREVIEW = 8;
+	const visibleTags = $derived(tagsOpen ? allTags : allTags.slice(0, TAG_PREVIEW));
+	const hiddenTagCount = $derived(Math.max(0, allTags.length - TAG_PREVIEW));
 
 	const filtered = $derived.by(() => {
 		const activeTag = tag;
@@ -98,7 +135,7 @@
 			importance === 'all' ? byTag : byTag.filter((t) => t.importance === importance);
 		return [...byImportance].sort((a, b) => compareTasks(a, b, sort, sortDir));
 	});
-	const offered = $derived((taskId: number) => candidateTaskIds.includes(taskId));
+	const offered = $derived.by(() => (taskId: number) => candidateTaskIds.includes(taskId));
 
 	async function act(id: number, action: (id: number) => Promise<unknown>) {
 		error = null;
@@ -172,47 +209,98 @@
 	</section>
 {/if}
 
-<div class="flex gap-2 overflow-x-auto pb-3">
-	{#each FILTERS as f (f.id)}
-		<button
-			type="button"
-			class="chip {filter === f.id ? 'chip-active' : ''}"
-			onclick={() => (filter = f.id)}
-		>
-			{f.label}
-		</button>
-	{/each}
+<!-- Single primary control: the current filter, what else is active and how
+	many results it yields — everything else unfolds from here. -->
+<div class="filter-bar">
+	<button
+		type="button"
+		class="filter-summary"
+		aria-expanded={controlsOpen}
+		aria-controls="sarcini-controls"
+		onclick={() => (controlsOpen = !controlsOpen)}
+	>
+		<span class="filter-summary-main">
+			<span class="filter-summary-title">{filterLabel}</span>
+			{#if activeSummary.length > 0}
+				<span class="filter-summary-detail">· {activeSummary.join(' · ')}</span>
+			{/if}
+		</span>
+		<span class="filter-summary-meta">
+			<span class="filter-summary-count"
+				>{filtered.length} {filtered.length === 1 ? 'rezultat' : 'rezultate'}</span
+			>
+			<span class={['filter-summary-chevron', { open: controlsOpen }]} aria-hidden="true">▾</span>
+		</span>
+	</button>
+	{#if !isDefaultView}
+		<button type="button" class="filter-reset" onclick={resetFilters}>Resetează</button>
+	{/if}
 </div>
 
-{#if allTags.length > 0}
-	<div class="flex gap-2 overflow-x-auto pb-3">
-		<button
-			type="button"
-			class="chip {tag === null ? 'chip-active' : ''}"
-			onclick={() => (tag = null)}
-		>
-			toate tagurile
-		</button>
-		{#each allTags as t (t)}
-			<button
-				type="button"
-				class="chip {tag === t ? 'chip-active' : ''}"
-				onclick={() => (tag = tag === t ? null : t)}
-			>
-				#{t}
-			</button>
-		{/each}
-	</div>
-{/if}
+<!-- Always rendered so aria-controls always resolves; `hidden` only toggles it. -->
+<div id="sarcini-controls" hidden={!controlsOpen}>
+	<div class="controls-panel">
+		<div class="chips" role="group" aria-label="Filtrează după starea sarcinii">
+			{#each FILTERS as f (f.id)}
+				<button
+					type="button"
+					class="chip chip-tap {filter === f.id ? 'chip-active' : 'chip-idle'}"
+					aria-pressed={filter === f.id}
+					onclick={() => (filter = f.id)}
+				>
+					{f.label}
+				</button>
+			{/each}
+		</div>
 
-<TaskListControls
-	{sort}
-	{sortDir}
-	{importance}
-	onsort={(k) => onsort(k)}
-	ondir={(d) => (sortDir = d)}
-	onimportance={(v) => (importance = v)}
-/>
+		{#if allTags.length > 0}
+			<div role="group" aria-label="Filtrează după etichetă">
+				<div class="chips">
+					<button
+						type="button"
+						class="chip chip-tap {tag === null ? 'chip-active' : 'chip-idle'}"
+						aria-pressed={tag === null}
+						onclick={() => (tag = null)}
+					>
+						toate tagurile
+					</button>
+					{#each visibleTags as t (t)}
+						<button
+							type="button"
+							class="chip chip-tap {tag === t ? 'chip-active' : 'chip-idle'}"
+							aria-pressed={tag === t}
+							onclick={() => (tag = tag === t ? null : t)}
+						>
+							#{t}
+						</button>
+					{/each}
+				</div>
+				{#if hiddenTagCount > 0}
+					<button
+						type="button"
+						class="tags-more"
+						aria-expanded={tagsOpen}
+						onclick={() => (tagsOpen = !tagsOpen)}
+					>
+						{tagsOpen
+							? 'Mai puține etichete'
+							: `Încă ${hiddenTagCount} ${hiddenTagCount === 1 ? 'etichetă' : 'etichete'}`}
+					</button>
+				{/if}
+			</div>
+		{/if}
+
+		<TaskListControls
+			inline
+			{sort}
+			{sortDir}
+			{importance}
+			onsort={(k) => onsort(k)}
+			ondir={(d) => (sortDir = d)}
+			onimportance={(v) => (importance = v)}
+		/>
+	</div>
+</div>
 
 {#if error}
 	<p class="text-danger">{error}</p>
@@ -232,3 +320,158 @@
 		{/each}
 	</ul>
 {/if}
+
+<style>
+	.filter-bar {
+		display: flex;
+		align-items: stretch;
+		gap: 0.5rem;
+		margin-bottom: 0.75rem;
+	}
+
+	/* Fixed height + truncation: the bar keeps its box while the summary text
+		and the result count change underneath it. */
+	.filter-summary {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		flex: 1;
+		min-width: 0;
+		min-height: 44px;
+		padding: 0.4rem 0.75rem;
+		background: var(--tg-secondary-bg);
+		color: var(--tg-text);
+		border: 1px solid var(--tg-separator);
+		border-radius: 12px;
+		font-size: 0.9rem;
+		text-align: left;
+		touch-action: manipulation;
+	}
+
+	.filter-summary:hover {
+		background: color-mix(in srgb, var(--tg-hint) 12%, var(--tg-secondary-bg));
+	}
+
+	.filter-summary:focus-visible,
+	.filter-reset:focus-visible,
+	.tags-more:focus-visible,
+	.chip-tap:focus-visible {
+		outline: 2px solid var(--tg-accent);
+		outline-offset: 2px;
+	}
+
+	.filter-summary-main {
+		display: flex;
+		align-items: baseline;
+		gap: 0.35rem;
+		flex: 1;
+		min-width: 0;
+	}
+
+	.filter-summary-title {
+		font-weight: 600;
+		white-space: nowrap;
+		flex-shrink: 0;
+	}
+
+	.filter-summary-detail {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		color: var(--tg-hint);
+		font-size: 0.85rem;
+	}
+
+	.filter-summary-meta {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		flex-shrink: 0;
+	}
+
+	.filter-summary-count {
+		color: var(--tg-hint);
+		font-size: 0.8rem;
+		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.filter-summary-chevron {
+		color: var(--tg-hint);
+		font-size: 0.75rem;
+		transition: transform 150ms ease;
+	}
+
+	.filter-summary-chevron.open {
+		transform: rotate(180deg);
+	}
+
+	.filter-reset {
+		min-height: 44px;
+		padding: 0.35rem 0.85rem;
+		background: var(--tg-secondary-bg);
+		color: var(--tg-link);
+		border-radius: 12px;
+		font-size: 0.85rem;
+		font-weight: 500;
+		white-space: nowrap;
+		touch-action: manipulation;
+	}
+
+	.filter-reset:hover {
+		background: color-mix(in srgb, var(--tg-accent) 14%, var(--tg-secondary-bg));
+	}
+
+	.controls-panel {
+		display: flex;
+		flex-direction: column;
+		gap: 0.75rem;
+		padding-bottom: 0.75rem;
+	}
+
+	/* Chips wrap onto new lines instead of scrolling sideways off-screen. */
+	.chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem;
+	}
+
+	/* Same box whether active or not (colour only), so toggling never shifts
+		the layout; 44px keeps every chip at the touch-target floor. */
+	.chip-tap {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 44px;
+		padding: 0.35rem 0.9rem;
+		touch-action: manipulation;
+	}
+
+	.chip-idle:hover {
+		background: color-mix(in srgb, var(--tg-hint) 14%, var(--tg-secondary-bg));
+		color: var(--tg-text);
+	}
+
+	.tags-more {
+		align-self: flex-start;
+		min-height: 44px;
+		padding: 0.35rem 0.75rem;
+		background: transparent;
+		color: var(--tg-link);
+		border-radius: 10px;
+		font-size: 0.85rem;
+		font-weight: 500;
+		touch-action: manipulation;
+	}
+
+	.tags-more:hover {
+		background: var(--tg-secondary-bg);
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.filter-summary-chevron {
+			transition: none;
+		}
+	}
+</style>

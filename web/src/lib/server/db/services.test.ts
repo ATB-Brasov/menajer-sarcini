@@ -1936,6 +1936,34 @@ describe('robotyaga foundation — root level & authorship', () => {
 		expect(unrooted.rootKind).toBe('global');
 		expect(unrooted.rootId).toBeNull();
 	});
+
+	it('an explicit department root wins over inheritance; one root only (web picker)', async () => {
+		const o = await owner();
+		const m = await service.upsertVolunteer({ telegramId: 42 });
+		const dept = await service.createDepartment('Dezvoltare', o.id);
+
+		// explicit departmentId → department root, no project carried
+		const t = await service.createTask({ title: 'pe nivel', departmentId: dept.id }, o.id);
+		expect(t.rootKind).toBe('department');
+		expect(t.rootId).toBe(dept.id);
+		expect(t.projectId).toBeNull();
+
+		// missing department fails loudly
+		await expect(
+			service.createTask({ title: 'x', departmentId: 9999 }, o.id)
+		).rejects.toMatchObject({ code: 'department_not_found' } satisfies Partial<ServiceError>);
+
+		// two explicit roots are refused
+		const project = await service.createProject({ title: 'P' }, o.id);
+		await expect(
+			service.createTask({ title: 'x', departmentId: dept.id, projectId: project.id }, o.id)
+		).rejects.toMatchObject({ code: 'invalid_target' } satisfies Partial<ServiceError>);
+
+		// the matrix still gates who may create at that root
+		await expect(
+			service.createTask({ title: 'x', departmentId: dept.id }, m.id)
+		).rejects.toMatchObject({ code: 'forbidden' } satisfies Partial<ServiceError>);
+	});
 });
 
 describe('robotyaga visibility, gates & membership', () => {
@@ -2700,6 +2728,38 @@ describe('shared tasks (Robotyaga §5.2)', () => {
 
 		await service.shareTask(task.id, deptY.id, o.id);
 		expect(await service.getTask(task.id, mYctx)).not.toBeNull();
+	});
+
+	it('receiver members wire blocking edges onto shared tasks; strangers cannot (§5.2)', async () => {
+		const { o, outsider, mY, deptY, task } = await setup();
+		// a task in Y that mY actually carries (claimed)
+		const yChat = await service.registerGroup({ chatId: -1002, title: 'Y' });
+		await service.updateGroup(yChat.id, { linkKind: 'department', linkId: deptY.id });
+		const yTask = await service.createTask({ title: 'al y-ului', groupChatId: -1002 }, o.id);
+		await service.claimTask(yTask.id, mY.id);
+		await service.shareTask(task.id, deptY.id, o.id);
+
+		// Y member: sees the shared blocker + carries yTask → edge allowed
+		await service.addDependency(yTask.id, task.id, mY.id);
+
+		// not assigned and not editable → refused
+		const bystander = await service.upsertVolunteer({ telegramId: 44 });
+		await service.addDepartmentMember(deptY.id, bystander.id, o.id);
+		await expect(service.addDependency(yTask.id, task.id, bystander.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
+
+		// referencing a task outside the viewer's world → not found
+		// (setup's chat -1001 is bound to deptX — hidden from Y members)
+		const hidden = await service.createTask({ title: 'ascuns', groupChatId: -1001 }, o.id);
+		await expect(service.addDependency(yTask.id, hidden.id, mY.id)).rejects.toMatchObject({
+			code: 'task_not_found'
+		} satisfies Partial<ServiceError>);
+
+		// outsiders cannot edit Y's task either
+		await expect(service.addDependency(yTask.id, task.id, outsider.id)).rejects.toMatchObject({
+			code: 'forbidden'
+		} satisfies Partial<ServiceError>);
 	});
 });
 

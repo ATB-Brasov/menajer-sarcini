@@ -9,7 +9,10 @@ declare global {
 			volunteer: Volunteer | null;
 		}
 		// interface PageData {}
-		// interface PageState {}
+		interface PageState {
+			/** Shallow-routing flag: the «Mai mult» sheet is open (BottomNav). */
+			moreNav?: boolean;
+		}
 		// interface Platform {}
 	}
 }

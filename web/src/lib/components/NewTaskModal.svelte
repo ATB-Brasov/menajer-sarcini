@@ -29,8 +29,11 @@
 
 	let projects = $state<ProjectSummary[]>([]);
 	let tasks = $state<TaskListItem[]>([]);
+	let departments = $state<{ id: number; name: string }[]>([]);
 	let projectSel = $state('');
 	let parentSel = $state('');
+	// Department root (§5): '' = global/project flow, else the chosen dept.
+	let deptSel = $state('');
 
 	onMount(async () => {
 		try {
@@ -42,6 +45,11 @@
 			tasks = (await api.listTasks()).tasks;
 		} catch {
 			tasks = [];
+		}
+		try {
+			departments = await api.listDepartments();
+		} catch {
+			departments = [];
 		}
 	});
 
@@ -82,8 +90,10 @@
 					.split(',')
 					.map((t) => t.trim())
 					.filter(Boolean),
-				projectId: projectSel ? Number(projectSel) : null,
-				parentId: parentSel ? Number(parentSel) : null
+				projectId: deptSel ? null : projectSel ? Number(projectSel) : null,
+				parentId: deptSel ? null : parentSel ? Number(parentSel) : null,
+				// one root only: the department picker overrides project/parent
+				...(deptSel ? { departmentId: Number(deptSel) } : {})
 			});
 			haptic('success');
 			await oncreated();
@@ -189,15 +199,24 @@
 				<input type="text" bind:value={tags} maxlength={200} placeholder="ex: pr, afiș" />
 			</label>
 			<label class="text-hint flex flex-col gap-1 text-sm">
+				Nivel (rădăcină)
+				<select class="text-base" bind:value={deptSel}>
+					<option value="">Global (sau alege proiectul mai jos)</option>
+					{#each departments as d (d.id)}
+						<option value={String(d.id)}>Departament: {d.name}</option>
+					{/each}
+				</select>
+			</label>
+			<label class="text-hint flex flex-col gap-1 text-sm">
 				Proiect (opțional)
-				<select class="text-base" bind:value={projectSel}>
+				<select class="text-base" bind:value={projectSel} disabled={deptSel !== ''}>
 					<option value="">—</option>
 					{#each projects as p (p.id)}
 						<option value={String(p.id)}>{p.title}</option>
 					{/each}
 				</select>
 			</label>
-			{#if parentCandidates.length > 0}
+			{#if parentCandidates.length > 0 && deptSel === ''}
 				<label class="text-hint flex flex-col gap-1 text-sm">
 					Sub-sarcină a (opțional)
 					<select class="text-base" bind:value={parentSel}>

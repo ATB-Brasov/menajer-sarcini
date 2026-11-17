@@ -61,6 +61,14 @@ function parseId(args?: string): number | null {
 	return Number.isInteger(id) && id > 0 ? id : null;
 }
 
+/** Parses exactly two positive integers: «first» «second». */
+function parseTwo(args?: string): [number, number] | null {
+	const parts = (args ?? '').trim().split(/\s+/);
+	if (parts.length !== 2) return null;
+	const [a, b] = parts.map(Number);
+	return Number.isInteger(a) && a > 0 && Number.isInteger(b) && b > 0 ? [a, b] : null;
+}
+
 /** Short task title from a message: first line, ~50 chars, word boundary. */
 function deriveTitle(text: string): string {
 	const clean = text.replace(/\s+/g, ' ').trim();
@@ -158,12 +166,16 @@ export function createBot(
 				'Scurtătură: scrie /sarcina_5 pentru sarcina #5\n' +
 				'Anulează o sarcină: /anuleaza «id» (se confirmă înainte)\n' +
 				'Renunți la o sarcină: /renunt «id»\n' +
-				'Lista voluntarilor: /voluntari\n\n' +
+				'Lista voluntarilor: /voluntari\n' +
+				'Departamente: /departamente · Sugestii: /sugestii\n\n' +
 				appLine +
 				'Descrierea fiecărei comenzi o găsești în meniul de comenzi al botului.\n' +
 				'Doar pentru administratori: /sarcina_noua «titlu» (sau răspunde la un ' +
 				'mesaj cu /sarcina_noua ca să devină descrierea sarcinii), /reactiveaza «id» (readuce ' +
-				'o sarcină anulată), /promoveaza «id», /degradeaza «id», /setgrup [proiect] (în grup), /sync (în grup)'
+				'o sarcină anulată), /promoveaza «id», /degradeaza «id»; departamente: ' +
+				'/departament_nou «nume»; sugestii: /sugereaza_dept «sarcină» «departament» sau ' +
+				'/sugereaza_proiect «sarcină» «proiect»; partajări: /partajeaza «sarcină» «departament» ' +
+				'și /retrage_partajarea «sarcină» «departament»; /setgrup [proiect] (în grup), /sync (în grup)'
 		);
 	});
 
@@ -560,6 +572,193 @@ export function createBot(
 
 	roleCommand('promoveaza', 'administrator');
 	roleCommand('degradeaza', 'member');
+
+	// --- Robotyaga flows: departments, suggestions, shares (bot parity) ---
+
+	/** Standard ServiceError reply wrapper for the flow commands below. */
+	const flowError = async (ctx: Context, e: unknown): Promise<void> => {
+		if (e instanceof ServiceError) {
+			await ctx.reply(`eroare: ${e.message}`);
+			return;
+		}
+		throw e;
+	};
+
+	bot.command('departamente', async (ctx) => {
+		if (!(await knownVolunteer(ctx))) return;
+		const depts = await service.listDepartments();
+		if (depts.length === 0) {
+			await ctx.reply(
+				'Niciun departament încă — le creează proprietarul cu /departament_nou «nume».'
+			);
+			return;
+		}
+		const vols = await service.listVolunteers();
+		const nameOf = (id: number) => {
+			const v = vols.find((x) => x.id === id);
+			return v ? volunteerName(v) : `#${id}`;
+		};
+		const lines = depts.map(
+			(d) =>
+				`• «${esc(d.name)}» (#${d.id}) — ${d.memberIds.length} membri` +
+				(d.memberIds.length > 0 ? `: ${esc(d.memberIds.map(nameOf).join(', '))}` : '')
+		);
+		await ctx.reply(`Departamente:\n\n${lines.join('\n')}`, { parse_mode: 'HTML' });
+	});
+
+	bot.command('departament_nou', async (ctx) => {
+		const admin = await requireAdmin(ctx);
+		if (!admin) return;
+		if (admin.role !== 'owner') {
+			await ctx.reply('Doar proprietarul poate crea departamente.');
+			return;
+		}
+		const name = ctx.match?.trim();
+		if (!name) {
+			await ctx.reply('utilizare: /departament_nou «nume»');
+			return;
+		}
+		try {
+			const d = await service.createDepartment(name, admin.id);
+			await ctx.reply(`Departament creat: «${esc(d.name)}» (#${d.id})`, {
+				parse_mode: 'HTML'
+			});
+		} catch (e) {
+			await flowError(ctx, e);
+		}
+	});
+
+	bot.command('sugestii', async (ctx) => {
+		const v = await knownVolunteer(ctx);
+		if (!v) return;
+		const context = await viewer(v);
+		if (!context) return;
+		const items = await service.listSuggestions(context);
+		if (items.length === 0) {
+			await ctx.reply('Nicio sugestie în așteptare sau respinsă.');
+			return;
+		}
+		const lines = items.map(({ suggestion: s, task: t }) => {
+			const target = esc(s.targetName ?? `#${s.targetId}`);
+			const state = s.status === 'pending' ? 'în așteptare' : 'respinsă';
+			const owner = s.suggestedBy === v.id ? 'a ta' : 'primită';
+			return `#${t.id} ${esc(t.title)}\n   → «${target}» · ${state} · ${owner}`;
+		});
+		const decidable = items.some(
+			(i) => i.suggestion.status === 'pending' && i.suggestion.suggestedBy !== v.id
+		);
+		const hint = decidable ? '\n\nDecizie: /accepta_sugestia «id» sau /respinge_sugestia «id»' : '';
+		await ctx.reply(`Sugestii:\n\n${lines.join('\n\n')}${hint}`, { parse_mode: 'HTML' });
+	});
+
+	bot.command('sugereaza_dept', async (ctx) => {
+		const admin = await requireAdmin(ctx);
+		if (!admin) return;
+		const ids = parseTwo(ctx.match);
+		if (!ids) {
+			await ctx.reply('utilizare: /sugereaza_dept «id_sarcină» «id_departament»');
+			return;
+		}
+		try {
+			const s = await service.suggestTask(ids[0], 'department', ids[1], admin.id);
+			await ctx.reply(
+				`Sugestie trimisă: #${ids[0]} → «${esc(s.targetName ?? `#${ids[1]}`)}» — în așteptarea destinației.`,
+				{ parse_mode: 'HTML' }
+			);
+		} catch (e) {
+			await flowError(ctx, e);
+		}
+	});
+
+	bot.command('sugereaza_proiect', async (ctx) => {
+		const admin = await requireAdmin(ctx);
+		if (!admin) return;
+		const ids = parseTwo(ctx.match);
+		if (!ids) {
+			await ctx.reply('utilizare: /sugereaza_proiect «id_sarcină» «id_proiect»');
+			return;
+		}
+		try {
+			const s = await service.suggestTask(ids[0], 'project', ids[1], admin.id);
+			await ctx.reply(
+				`Sugestie trimisă: #${ids[0]} → «${esc(s.targetName ?? `#${ids[1]}`)}» — în așteptarea destinației.`,
+				{ parse_mode: 'HTML' }
+			);
+		} catch (e) {
+			await flowError(ctx, e);
+		}
+	});
+
+	bot.command('accepta_sugestia', async (ctx) => {
+		const v = await knownVolunteer(ctx);
+		if (!v) return;
+		const id = parseId(ctx.match);
+		if (id === null) {
+			await ctx.reply('utilizare: /accepta_sugestia «id_sarcină»');
+			return;
+		}
+		try {
+			await service.decideSuggestion(id, true, v.id);
+			await ctx.reply(`✅ Am acceptat sarcina #${id} — a fost publicată în destinație.`);
+		} catch (e) {
+			await flowError(ctx, e);
+		}
+	});
+
+	bot.command('respinge_sugestia', async (ctx) => {
+		const v = await knownVolunteer(ctx);
+		if (!v) return;
+		const id = parseId(ctx.match);
+		if (id === null) {
+			await ctx.reply('utilizare: /respinge_sugestia «id_sarcină»');
+			return;
+		}
+		try {
+			await service.decideSuggestion(id, false, v.id);
+			await ctx.reply(
+				`❌ Am respins sarcina #${id} — a devenit «stale»: autorul o poate edita și sugera din nou.`
+			);
+		} catch (e) {
+			await flowError(ctx, e);
+		}
+	});
+
+	bot.command('partajeaza', async (ctx) => {
+		const admin = await requireAdmin(ctx);
+		if (!admin) return;
+		const ids = parseTwo(ctx.match);
+		if (!ids) {
+			await ctx.reply('utilizare: /partajeaza «id_sarcină» «id_departament»');
+			return;
+		}
+		try {
+			const shares = await service.shareTask(ids[0], ids[1], admin.id);
+			const names = shares
+				.map((s) => `«${esc(s.departmentName ?? `#${s.departmentId}`)}»`)
+				.join(', ');
+			await ctx.reply(`#${ids[0]} e partajat cu ${names} — doar citire.`, {
+				parse_mode: 'HTML'
+			});
+		} catch (e) {
+			await flowError(ctx, e);
+		}
+	});
+
+	bot.command('retrage_partajarea', async (ctx) => {
+		const admin = await requireAdmin(ctx);
+		if (!admin) return;
+		const ids = parseTwo(ctx.match);
+		if (!ids) {
+			await ctx.reply('utilizare: /retrage_partajarea «id_sarcină» «id_departament»');
+			return;
+		}
+		try {
+			await service.revokeShare(ids[0], ids[1], admin.id);
+			await ctx.reply(`Partajarea sarcinii #${ids[0]} a fost retrasă.`);
+		} catch (e) {
+			await flowError(ctx, e);
+		}
+	});
 
 	/** Registers the current chat as a managed group (admin only). */
 	bot.command('setgrup', async (ctx) => {

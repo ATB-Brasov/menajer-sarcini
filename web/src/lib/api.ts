@@ -83,6 +83,8 @@ export interface CreateTaskInput {
 	deadline?: string | null;
 	parentId?: number | null;
 	projectId?: number | null;
+	/** Explicit department root (§5) — wins over parent/chat inheritance. */
+	departmentId?: number | null;
 	neededAssignees?: number | null;
 	requiresApproval?: boolean;
 	bonus?: number;

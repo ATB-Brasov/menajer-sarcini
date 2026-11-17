@@ -140,6 +140,11 @@ export interface Task {
 	/** Coordination scope (projects), independent of the hierarchy. */
 	projectId: number | null;
 	/**
+	 * Explicit department root (web picker, §5): mutually exclusive with
+	 * projectId and wins over parent/chat inheritance. Null everywhere else.
+	 */
+	departmentId?: number | null;
+	/**
 	 * Author (Robotyaga §5) — separate from the root level. Null only for
 	 * legacy rows created before authorship was recorded and for ownerless
 	 * databases.
@@ -202,6 +207,10 @@ export interface TaskListItem extends Task {
 	assigneeNames: string[];
 	/** Open hand-raises for curated tasks. */
 	candidateCount: number;
+	/** Inside the suggestion flow (§5.1/D9): not claimable, hidden from some. */
+	inFlow: boolean;
+	/** Actively shared read-only with at least one department (§5.2). */
+	shared: boolean;
 	subtaskTotal: number;
 	/** Subtasks not yet finished/canceled. */
 	subtaskOpen: number;

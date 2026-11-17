@@ -5,7 +5,7 @@ import {
 	chatMembers,
 	departmentMembers,
 	departments,
-	groups,
+	chats,
 	notes,
 	notificationOverrides,
 	notifications,
@@ -195,6 +195,8 @@ export interface TaskInput {
 	deadline?: string | null;
 	parentId?: number | null;
 	projectId?: number | null;
+	/** Explicit department root (web picker, §5) — wins over parent/chat. */
+	departmentId?: number | null;
 	neededAssignees?: number | null;
 	requiresApproval?: boolean;
 	/** Admin bonus on top of the importance base; ≥ 0, any integer. */
@@ -248,7 +250,7 @@ function toVolunteer(row: typeof volunteers.$inferSelect): Volunteer {
 	};
 }
 
-function toGroup(row: typeof groups.$inferSelect): Group {
+function toGroup(row: typeof chats.$inferSelect): Group {
 	return {
 		id: row.id,
 		chatId: row.chatId,
@@ -798,12 +800,28 @@ export class TaskService {
 					.filter(Boolean);
 		}
 		let projectId = input.projectId ?? null;
-		// Root resolution (Robotyaga §5): explicit project > parent's root >
-		// the chat's level link (§10) > the chat's legacy default project.
+		if (projectId !== null && input.departmentId != null)
+			throw new ServiceError('invalid_target', 'Alege un singur nivel: departament sau proiect');
+		// Root resolution (Robotyaga §5): explicit project/department >
+		// parent's root > the chat's level link (§10) > legacy default project.
 		let rootKind: TaskRootKind = projectId !== null ? 'project' : 'global';
 		let rootId: number | null = projectId;
 
-		if (projectId === null && input.parentId != null) {
+		if (input.departmentId != null) {
+			// Explicit department root (web picker): wins over inheritance.
+			const [dept] = await this.db
+				.select({ id: departments.id })
+				.from(departments)
+				.where(eq(departments.id, input.departmentId));
+			if (!dept)
+				throw new ServiceError(
+					'department_not_found',
+					`Departamentul ${input.departmentId} nu există`
+				);
+			rootKind = 'department';
+			rootId = dept.id;
+			projectId = null;
+		} else if (projectId === null && input.parentId != null) {
 			// Subtasks inherit the parent's root exactly — keeps the
 			// root=project ⟺ projectId invariant intact for the breakdown.
 			const [parent] = await this.db
@@ -963,46 +981,70 @@ export class TaskService {
 		if (rows.length === 0) return [];
 		const ids = rows.map((r) => r.id);
 
-		const [assigneeRows, depRows, candidateRows, groupRows, projectRows, allRows] =
-			await Promise.all([
-				this.db
-					.select({
-						taskId: taskAssignees.taskId,
-						volunteerId: taskAssignees.volunteerId,
-						firstName: volunteers.firstName,
-						lastName: volunteers.lastName
-					})
-					.from(taskAssignees)
-					.innerJoin(volunteers, eq(taskAssignees.volunteerId, volunteers.id))
-					.where(inArray(taskAssignees.taskId, ids)),
-				this.db
-					.select({
-						taskId: taskDeps.taskId,
-						id: tasks.id,
-						title: tasks.title,
-						status: tasks.status
-					})
-					.from(taskDeps)
-					.innerJoin(tasks, eq(taskDeps.blockedById, tasks.id))
-					.where(and(inArray(taskDeps.taskId, ids), isNull(tasks.deletedAt))),
-				this.db
-					.select({ taskId: taskCandidates.taskId, count: sql<number>`count(*)` })
-					.from(taskCandidates)
-					.where(inArray(taskCandidates.taskId, ids))
-					.groupBy(taskCandidates.taskId),
-				this.db.select({ chatId: groups.chatId, title: groups.title }).from(groups),
-				this.db.select({ id: projects.id, title: projects.title }).from(projects),
-				this.db
-					.select({
-						id: tasks.id,
-						parentId: tasks.parentId,
-						status: tasks.status,
-						title: tasks.title
-					})
-					.from(tasks)
-				// allRows powers subtask progress + parent titles; the parent of a
-				// listed task may fall outside `ids` (e.g. getTask's single row).
-			]);
+		const [
+			assigneeRows,
+			depRows,
+			candidateRows,
+			groupRows,
+			projectRows,
+			allRows,
+			flowRows,
+			shareRows
+		] = await Promise.all([
+			this.db
+				.select({
+					taskId: taskAssignees.taskId,
+					volunteerId: taskAssignees.volunteerId,
+					firstName: volunteers.firstName,
+					lastName: volunteers.lastName
+				})
+				.from(taskAssignees)
+				.innerJoin(volunteers, eq(taskAssignees.volunteerId, volunteers.id))
+				.where(inArray(taskAssignees.taskId, ids)),
+			this.db
+				.select({
+					taskId: taskDeps.taskId,
+					id: tasks.id,
+					title: tasks.title,
+					status: tasks.status
+				})
+				.from(taskDeps)
+				.innerJoin(tasks, eq(taskDeps.blockedById, tasks.id))
+				.where(and(inArray(taskDeps.taskId, ids), isNull(tasks.deletedAt))),
+			this.db
+				.select({ taskId: taskCandidates.taskId, count: sql<number>`count(*)` })
+				.from(taskCandidates)
+				.where(inArray(taskCandidates.taskId, ids))
+				.groupBy(taskCandidates.taskId),
+			this.db.select({ chatId: chats.chatId, title: chats.title }).from(chats),
+			this.db.select({ id: projects.id, title: projects.title }).from(projects),
+			this.db
+				.select({
+					id: tasks.id,
+					parentId: tasks.parentId,
+					status: tasks.status,
+					title: tasks.title
+				})
+				.from(tasks),
+			// allRows powers subtask progress + parent titles; the parent of a
+			// listed task may fall outside `ids` (e.g. getTask's single row).
+			this.db
+				.select({ taskId: taskSuggestions.taskId })
+				.from(taskSuggestions)
+				.where(
+					and(
+						inArray(taskSuggestions.taskId, ids),
+						inArray(taskSuggestions.status, ['pending', 'rejected'])
+					)
+				),
+			this.db
+				.select({ taskId: taskShares.taskId })
+				.from(taskShares)
+				.where(and(inArray(taskShares.taskId, ids), isNull(taskShares.revokedAt)))
+		]);
+
+		const flowIds = new Set(flowRows.map((f) => f.taskId));
+		const sharedIds = new Set(shareRows.map((s) => s.taskId));
 
 		const nameById = new Map(
 			assigneeRows.map((r) => [
@@ -1035,6 +1077,8 @@ export class TaskService {
 					(a) => nameById.get(a.volunteerId) ?? `#${a.volunteerId}`
 				),
 				candidateCount: candidatesByTask.get(row.id) ?? 0,
+				inFlow: flowIds.has(row.id),
+				shared: sharedIds.has(row.id),
 				subtaskTotal: subtaskStats.get(row.id)?.total ?? 0,
 				subtaskOpen: subtaskStats.get(row.id)?.open ?? 0,
 				blockedBy: blockers,
@@ -1732,9 +1776,47 @@ export class TaskService {
 	// --- dependencies (blocked-by, soft) ---
 
 	/** Adds a `taskId` blocked-by `blockedById` edge, rejecting cycles. */
-	async addDependency(taskId: number, blockedById: number): Promise<void> {
+	/**
+	 * Edge gate for blocked-by relations: the actor must be able to edit OR
+	 * be assigned to the task they are blocking (§5.2 wants plain members
+	 * wiring edges on work they carry — e.g. a receiver dept member blocking
+	 * their task on a shared one), and must be able to SEE the blocker
+	 * (references never point outside a viewer's world).
+	 */
+	private async assertDependencyEdge(
+		actorId: number | undefined,
+		taskId: number,
+		blockerId: number
+	): Promise<void> {
+		if (actorId === undefined) return; // internal/test call
+		const actor = await this.loadActorContext(actorId);
+		if (!actor) throw new ServiceError('forbidden', 'Contul nu există');
+		const [task] = await this.db
+			.select()
+			.from(tasks)
+			.where(and(eq(tasks.id, taskId), isNull(tasks.deletedAt)));
+		if (!task) throw new ServiceError('task_not_found', `Sarcina ${taskId} nu există`);
+		const target = await this.loadTaskTarget(task);
+		const [assigned] = await this.db
+			.select({ volunteerId: taskAssignees.volunteerId })
+			.from(taskAssignees)
+			.where(and(eq(taskAssignees.taskId, taskId), eq(taskAssignees.volunteerId, actorId)));
+		if (!canEditTask(actor, target.task, target.project) && !assigned)
+			throw new ServiceError(
+				'forbidden',
+				'Doar editorii sau responsabilii sarcinii pot lega dependențe'
+			);
+		const [seen] = await this.db
+			.select({ id: tasks.id })
+			.from(tasks)
+			.where(and(eq(tasks.id, blockerId), this.visibilityFilter(actor)));
+		if (!seen) throw new ServiceError('task_not_found', `Sarcina ${blockerId} nu există`);
+	}
+
+	async addDependency(taskId: number, blockedById: number, actorId?: number): Promise<void> {
 		if (taskId === blockedById)
 			throw new ServiceError('dependency_cycle', 'O sarcină nu poate depinde de ea însăși');
+		await this.assertDependencyEdge(actorId, taskId, blockedById);
 		const [task] = await this.db
 			.select()
 			.from(tasks)
@@ -1771,7 +1853,8 @@ export class TaskService {
 		await this.db.insert(taskDeps).values({ taskId, blockedById }).onConflictDoNothing();
 	}
 
-	async removeDependency(taskId: number, blockedById: number): Promise<void> {
+	async removeDependency(taskId: number, blockedById: number, actorId?: number): Promise<void> {
+		await this.assertDependencyEdge(actorId, taskId, blockedById);
 		await this.db
 			.delete(taskDeps)
 			.where(and(eq(taskDeps.taskId, taskId), eq(taskDeps.blockedById, blockedById)));
@@ -2688,8 +2771,8 @@ export class TaskService {
 
 		// §10 level chats: urgent discovery only, no per-chat overrides (D13).
 		if (task.importance === 'urgent') {
-			const chats = await this.db.select().from(groups);
-			for (const g of chats) {
+			const linkRows = await this.db.select().from(chats);
+			for (const g of linkRows) {
 				const matches =
 					(g.linkKind === 'org' && task.rootKind === 'global') ||
 					(g.linkKind === 'department' &&
@@ -3146,7 +3229,7 @@ export class TaskService {
 		await this.db.delete(sessions).where(eq(sessions.tokenHash, hashSessionToken(token)));
 	}
 
-	// --- groups & roster ---
+	// --- chats & roster ---
 
 	/** Validates a project reference used as a group default: must exist and
 	 * not be archived. */
@@ -3170,7 +3253,7 @@ export class TaskService {
 	}): Promise<Group> {
 		if (input.defaultProjectId != null) await this.assertDefaultProject(input.defaultProjectId);
 		const [row] = await this.db
-			.insert(groups)
+			.insert(chats)
 			.values({
 				chatId: input.chatId,
 				title: input.title ?? null,
@@ -3179,12 +3262,12 @@ export class TaskService {
 				defaultProjectId: input.defaultProjectId ?? null
 			})
 			.onConflictDoUpdate({
-				target: groups.chatId,
+				target: chats.chatId,
 				set: {
-					title: sql`coalesce(excluded.title, ${groups.title})`,
-					department: sql`coalesce(excluded.department, ${groups.department})`,
-					defaultTags: sql`coalesce(excluded.default_tags, ${groups.defaultTags})`,
-					defaultProjectId: sql`coalesce(excluded.default_project_id, ${groups.defaultProjectId})`
+					title: sql`coalesce(excluded.title, ${chats.title})`,
+					department: sql`coalesce(excluded.department, ${chats.department})`,
+					defaultTags: sql`coalesce(excluded.default_tags, ${chats.defaultTags})`,
+					defaultProjectId: sql`coalesce(excluded.default_project_id, ${chats.defaultProjectId})`
 				}
 			})
 			.returning();
@@ -3192,17 +3275,17 @@ export class TaskService {
 	}
 
 	async listGroups(): Promise<Group[]> {
-		const rows = await this.db.select().from(groups).orderBy(groups.id);
+		const rows = await this.db.select().from(chats).orderBy(chats.id);
 		return rows.map(toGroup);
 	}
 
 	async getGroupByChatId(chatId: number): Promise<Group | null> {
-		const [row] = await this.db.select().from(groups).where(eq(groups.chatId, chatId));
+		const [row] = await this.db.select().from(chats).where(eq(chats.chatId, chatId));
 		return row ? toGroup(row) : null;
 	}
 
 	async getGroup(id: number): Promise<Group | null> {
-		const [row] = await this.db.select().from(groups).where(eq(groups.id, id));
+		const [row] = await this.db.select().from(chats).where(eq(chats.id, id));
 		return row ? toGroup(row) : null;
 	}
 
@@ -3247,7 +3330,7 @@ export class TaskService {
 		}
 
 		const [row] = await this.db
-			.update(groups)
+			.update(chats)
 			.set({
 				department: patch.department === undefined ? undefined : patch.department,
 				defaultTags: patch.defaultTags === undefined ? undefined : patch.defaultTags,
@@ -3255,7 +3338,7 @@ export class TaskService {
 				linkKind: link === null ? undefined : link.kind,
 				linkId: link === null ? undefined : link.id
 			})
-			.where(eq(groups.id, id))
+			.where(eq(chats.id, id))
 			.returning();
 		if (!row) throw new ServiceError('group_not_found', `Grupul ${id} nu există`);
 		return toGroup(row);

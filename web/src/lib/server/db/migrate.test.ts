@@ -17,9 +17,9 @@ describe('runMigrations', () => {
 		expect(names).toEqual([
 			'__drizzle_migrations',
 			'chat_members',
+			'chats',
 			'department_members',
 			'departments',
-			'groups',
 			'notes',
 			'notification_overrides',
 			'notifications',

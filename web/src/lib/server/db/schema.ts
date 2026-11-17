@@ -401,11 +401,11 @@ export const notes = sqliteTable(
 );
 
 /**
- * Registered Telegram groups. Each group can carry its own defaults
+ * Registered Telegram chats. Each chat can carry its own defaults
  * (department, tags, project) for future per-group task features.
  */
-export const groups = sqliteTable(
-	'groups',
+export const chats = sqliteTable(
+	'chats',
 	{
 		id: integer('id').primaryKey({ autoIncrement: true }),
 		orgId: integer('org_id')

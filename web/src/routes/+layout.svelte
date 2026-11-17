@@ -129,7 +129,7 @@
 	<main class="mx-auto w-full max-w-md px-4 pt-3 pb-24">
 		{@render children()}
 	</main>
-	<BottomNav />
+	<BottomNav volunteer={data.volunteer} />
 {:else if page.url.pathname === '/recuperare'}
 	<!-- Recovery must be reachable while logged out, over the Login gate -->
 	<main class="mx-auto w-full max-w-md px-4 pt-3 pb-24">

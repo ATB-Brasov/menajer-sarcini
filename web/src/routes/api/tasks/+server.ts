@@ -23,6 +23,7 @@ export const POST: RequestHandler = async ({ request, locals }) =>
 				deadline: body.deadline,
 				parentId: body.parentId,
 				projectId: body.projectId,
+				departmentId: body.departmentId,
 				neededAssignees: body.neededAssignees,
 				requiresApproval: body.requiresApproval,
 				bonus: body.bonus,
