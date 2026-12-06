@@ -4,7 +4,7 @@ FROM node:24-alpine AS build
 RUN corepack enable
 WORKDIR /app
 
-COPY web/package.json web/pnpm-lock.yaml web/.npmrc ./web/
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/.npmrc ./web/
 RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store \
     cd web && pnpm install --frozen-lockfile
 

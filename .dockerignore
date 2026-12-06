@@ -1,0 +1,26 @@
+# VCS / tooling
+.git
+.jj
+.agents
+.opencode
+.direnv
+.venv
+.ruff_cache
+result
+
+# Secrets — never enter the build context
+.env
+.env.*
+!.env.example
+
+# Local build artifacts and databases (host arch / stale outputs)
+web/node_modules
+web/.svelte-kit
+web/build
+web/data
+web/.vite
+web/vite.config.ts.timestamp-*
+web/vite.config.js.timestamp-*
+
+*.db
+*.db-*
